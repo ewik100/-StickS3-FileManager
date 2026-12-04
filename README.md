@@ -35,7 +35,7 @@ The application binary is generated at:
 .pio/build/sticks3/firmware.bin
 ```
 
-GitHub Actions builds the firmware on every push to `main` and stores the binary and package as workflow artifacts.
+GitHub Actions builds the firmware on every push to `main` and stores the binary and package as workflow artifacts. Pull requests to `main` also run the same compile and packaging checks.
 
 ## First start
 
