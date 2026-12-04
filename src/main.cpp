@@ -417,7 +417,7 @@ function renderBreadcrumbs(){
     const button=document.createElement('button');button.type='button';
     button.className='crumb'+(index===parts.length?' current':'');
     button.textContent=label;button.title=path;
-    button.addEventListener('click',()=>{state.paths[state.volume]=path;state.selected.clear();refresh();});
+    button.addEventListener('click',()=>{state.paths[state.volume]=path;state.selected.clear();saveUiPrefs();refresh();});
     root.appendChild(button);
   };
   add('Хранилище','/',0);
@@ -733,6 +733,10 @@ $('search').addEventListener('input',()=>{
   clearTimeout(searchTimer);
   searchTimer=setTimeout(refresh,260);
 });
+$('sdTab').classList.toggle('active',state.volume==='sd');
+$('flashTab').classList.toggle('active',state.volume==='flash');
+$('sdCard').classList.toggle('active',state.volume==='sd');
+$('flashCard').classList.toggle('active',state.volume==='flash');
 $('filterSelect').value=state.filter;
 $('sortSelect').value=state.sort;
 $('viewBtn').textContent=state.view==='grid'?'☰ Список':'▦ Карточки';
