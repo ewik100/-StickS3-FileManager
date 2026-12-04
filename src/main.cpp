@@ -1348,7 +1348,9 @@ void handleZip(){
     archiveSize+=46ULL+e.name.length();
     if(archiveSize>0xFFFFFFFFULL)return sendError(413,"Архив превышает лимит ZIP32. Уменьшите выбор.");
   }
-  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  // We precomputed the exact archive length. A fixed Content-Length avoids
+  // chunked transfer encoding, which is less reliable in some mobile browsers.
+  server.setContentLength(static_cast<size_t>(archiveSize));
   server.sendHeader("Content-Disposition","attachment; filename=\"StickS3-files.zip\"");
   server.sendHeader("Cache-Control","no-store");
   server.sendHeader("X-Content-Type-Options","nosniff");
@@ -1381,7 +1383,6 @@ void handleZip(){
   }
   uint32_t centralSize=offset-centralOffset;zipU32(0x06054b50);zipU16(0);zipU16(0);
   zipU16(uint16_t(entries.size()));zipU16(uint16_t(entries.size()));zipU32(centralSize);zipU32(centralOffset);zipU16(0);
-  server.sendContent("");
 }
 bool copyRecursive(FS *sourceFS, FS *targetFS, const String &sourcePath,
                    const String &targetPath, uint8_t depth, uint16_t &itemsCopied) {
