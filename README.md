@@ -30,8 +30,8 @@ This repository's release artifact `StickS3-FileHub.bin` is an **application bin
 2. Transfer the BIN to a location that M5Launcher can access.
 3. In **M5Launcher**, select the BIN and launch/install it as an application. Do not use a full-firmware flash operation and do not write this application BIN to address `0x0`.
 4. The StickS3 display shows the Wi-Fi network name and password.
-5. On Android, tap the “Sign in to network” notification if it appears. If it does not appear, open `http://192.168.4.1` in the browser.
-6. Connect the phone to that Wi-Fi network. If Android reports that the network has no internet access, choose to stay connected; this is a local connection to the device.
+5. Connect the phone to that Wi-Fi network. If Android reports that the network has no internet access, choose to stay connected; this is a local connection to the device.
+6. If Android shows a “Sign in to network” notification, tap it. If it does not appear, open `http://192.168.4.1` in the browser.
 7. Select **Внутренняя память** or **microSD**, then upload, download, preview or manage files.
 
 The password is generated once and saved in NVS, so it remains the same after a restart or application update that preserves NVS. Button A retries microSD initialization; button B restarts the firmware. The phone's captive-portal sign-in prompt may appear automatically; otherwise open `http://192.168.4.1` manually.
