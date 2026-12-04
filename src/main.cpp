@@ -370,6 +370,7 @@ button,.tab,.storage,.file-row,.crumb{ -webkit-tap-highlight-color:transparent }
     <div class="selection-actions">
       <button class="btn zip" id="zipBtn" type="button" disabled>⇩ Скачать ZIP</button>
       <button class="btn subtle" id="clearSelectionBtn" type="button" disabled>× Снять выбор</button>
+      <button class="btn subtle" id="invertSelectionBtn" type="button">⇄ Инвертировать</button>
       <button class="btn subtle" id="copyBtn" type="button" disabled>⇄ Копировать</button>
       <button class="btn subtle" id="moveBtn" type="button" disabled>↗ Переместить</button>
       <button class="btn danger" id="deleteBtn" type="button" disabled>Удалить</button>
@@ -760,17 +761,25 @@ async function transferSelected(mode){
   if(targetDirRaw===null)return;
   let targetDir=targetDirRaw.trim()||'/';
   if(!targetDir.startsWith('/'))targetDir='/'+targetDir;
-  try{
-    for(const source of paths){
+  let succeeded=0;const failures=[];
+  for(let i=0;i<paths.length;i++){
+    const source=paths[i];
+    try{
       await post('/api/transfer',{
         fromVol:state.volume,toVol:targetVolume,from:source,
         to:joinPath(targetDir,basename(source)),mode:mode
       });
-    }
-    state.selected.clear();
-    notify(mode==='move'?'Перемещение завершено':'Копирование завершено');
-    refresh();
-  }catch(error){notify(error.message);refresh();}
+      succeeded++;state.selected.delete(source);
+    }catch(error){failures.push(basename(source)+': '+error.message);}
+  }
+  refresh();
+  if(failures.length)notify((mode==='move'?'Перемещено: ':'Скопировано: ')+succeeded+' из '+paths.length+'. Ошибки: '+failures.slice(0,2).join(' | '));
+  else notify((mode==='move'?'Перемещено элементов: ':'Скопировано элементов: ')+succeeded);
+}
+function invertSelection(){
+  const visible=visibleItems();if(!visible.length)return;
+  for(const item of visible){const path=joinPath(currentPath(),item.name);if(state.selected.has(path))state.selected.delete(path);else state.selected.add(path);}
+  renderList();notify('Выбор видимых элементов инвертирован');
 }
 function selectAll(){
   const visible=visibleItems();
@@ -869,6 +878,7 @@ $('deleteBtn').addEventListener('click',deleteSelected);
 $('clearSelectionBtn').addEventListener('click',()=>{
   state.selected.clear();renderList();notify('Выбор очищен');
 });
+$('invertSelectionBtn').addEventListener('click',invertSelection);
 $('zipBtn').addEventListener('click',downloadZipSelected);
 $('copyBtn').addEventListener('click',()=>transferSelected('copy'));
 $('moveBtn').addEventListener('click',()=>transferSelected('move'));
@@ -1353,6 +1363,7 @@ bool copyRecursive(FS *sourceFS, FS *targetFS, const String &sourcePath,
     return false;
   }
 
+  const uint64_t expectedSize=source.size();
   bool ok = true;
   while (true) {
     const size_t readBytes = source.read(transferBuffer, sizeof(transferBuffer));
@@ -1365,9 +1376,10 @@ bool copyRecursive(FS *sourceFS, FS *targetFS, const String &sourcePath,
     yield();
   }
   target.flush();
+  const uint64_t writtenSize=target.size();
   target.close();
   source.close();
-  return ok;
+  return ok && writtenSize==expectedSize;
 }
 
 void handleTransfer() {
