@@ -439,7 +439,9 @@ function updateSelection(){
   $('copyBtn').disabled=count===0;
   $('moveBtn').disabled=count===0;
   $('deleteBtn').disabled=count===0;
-  $('selectBtn').textContent=state.items.length&&state.items.every(item=>state.selected.has(joinPath(currentPath(),item.name)))?'Снять выбор':'Выбрать всё';
+  const visible=visibleItems();
+  const allVisibleSelected=visible.length>0&&visible.every(item=>state.selected.has(joinPath(currentPath(),item.name)));
+  $('selectBtn').textContent=allVisibleSelected?'Снять выбор':(state.hasMore?'Выбрать показанные':'Выбрать всё');
 }
 function menuButton(menu,label,handler,danger){
   const button=document.createElement('button');
