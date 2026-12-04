@@ -249,7 +249,7 @@ h1{font-size:clamp(23px,4vw,31px);line-height:1.12;letter-spacing:-.035em;margin
       <div class="logo">S3</div>
       <div><div class="brand-title">STICK S3 · FILE HUB</div><div class="brand-sub">Локальный файловый менеджер</div></div>
     </div>
-    <div class="ip-pill">● 192.168.4.1</div>
+    <div class="ip-pill" id="ipPill">● 192.168.4.1</div>
   </div>
 </header>
 <main>
@@ -388,8 +388,8 @@ function showStats(volume, data){
 function updateMetrics(visible){
   const items=visible||state.items;
   $('metricItems').textContent=String(items.length)+(state.hasMore?'+':'');
-  $('metricFiles').textContent=String(items.filter(item=>!item.dir).length);
-  $('metricFolders').textContent=String(items.filter(item=>item.dir).length);
+  $('metricFiles').textContent=String(items.filter(item=>!item.dir).length)+(state.hasMore?'+':'');
+  $('metricFolders').textContent=String(items.filter(item=>item.dir).length)+(state.hasMore?'+':'');
   $('metricSelected').textContent=String(state.selected.size);
 }
 function renderBreadcrumbs(){
@@ -409,6 +409,7 @@ function renderBreadcrumbs(){
 }
 function renderStats(data){
   state.info=data;
+  $('ipPill').textContent='● '+(data.ip||'192.168.4.1');
   showStats('sd',data.sd);
   showStats('flash',data.flash);
 }
@@ -902,6 +903,7 @@ void handleList() {
   File entry = directory.openNextFile();
   while (entry) {
     const String name = baseName(String(entry.name()));
+    if(!name.length()){entry.close();entry=directory.openNextFile();yield();continue;}
     String loweredName=name;loweredName.toLowerCase();
     if(searchQuery.length()&&loweredName.indexOf(searchQuery)<0){
       entry.close();entry=directory.openNextFile();yield();continue;
