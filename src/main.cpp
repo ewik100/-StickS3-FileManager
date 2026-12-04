@@ -1288,7 +1288,8 @@ bool scanZipFile(FS *fs,const String &path,uint32_t &size,uint32_t &crc){
   uint64_t scanned=0;
   bool ok=true;
   while(scanned<originalSize){
-    const size_t wanted=static_cast<size_t>(min<uint64_t>(sizeof(buffer),originalSize-scanned));
+    const uint64_t remaining=originalSize-scanned;
+    const size_t wanted=remaining>sizeof(buffer)?sizeof(buffer):static_cast<size_t>(remaining);
     const size_t count=file.read(buffer,wanted);
     if(!count){ok=false;break;}
     value=crc32Update(value,buffer,count);
@@ -1362,7 +1363,8 @@ void handleZip(){
     if(!file||file.isDirectory()){if(file)file.close();return;}
     uint32_t sent=0;
     while(sent<e.size){
-      const size_t wanted=min<size_t>(sizeof(buffer),static_cast<size_t>(e.size-sent));
+      const uint32_t remaining=e.size-sent;
+      const size_t wanted=remaining>sizeof(buffer)?sizeof(buffer):static_cast<size_t>(remaining);
       const size_t n=file.read(buffer,wanted);
       if(!n){file.close();return;}
       zipWrite(buffer,n);sent+=n;offset+=n;yield();
