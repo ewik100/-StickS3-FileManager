@@ -327,7 +327,7 @@ h1{font-size:clamp(23px,4vw,31px);line-height:1.12;letter-spacing:-.035em;margin
 <div class="preview" id="preview" role="dialog" aria-modal="true" aria-label="Просмотр файла"><section class="preview-card">
 <header class="preview-head"><div class="preview-title" id="previewTitle">Просмотр файла</div><div class="preview-actions">
 <button class="btn subtle" id="previewDownload" type="button">Скачать</button><button class="btn danger" id="previewClose" type="button">Закрыть</button></div></header>
-<iframe class="preview-frame" id="previewFrame" title="Содержимое файла" sandbox=""></iframe><div class="preview-hint">Файл отображается в браузере телефона. Если формат не поддерживается браузером, используйте «Скачать».</div>
+<iframe class="preview-frame" id="previewFrame" title="Содержимое файла"></iframe><div class="preview-hint">Файл отображается в браузере телефона. Если формат не поддерживается браузером, используйте «Скачать».</div>
 </section></div>
 
 <script>
@@ -377,10 +377,10 @@ async function request(url, options){
   const type = response.headers.get('content-type')||'';
   if(!type.includes('application/json')){
     const message = (await response.text()).slice(0,180);
-    throw new Error(message||('Ошибка HTTP '+response.status));
+    const error=new Error(message||('Ошибка HTTP '+response.status));error.status=response.status;throw error;
   }
   const data = await response.json();
-  if(!response.ok || data.ok===false) throw new Error(data.error||('Ошибка HTTP '+response.status));
+  if(!response.ok || data.ok===false){const error=new Error(data.error||('Ошибка HTTP '+response.status));error.status=response.status;throw error;}
   return data;
 }
 function post(url, values){
@@ -498,6 +498,14 @@ function visibleItems(){
   });
   return items;
 }
+function topLevelSelection(){
+  const paths=Array.from(state.selected).sort((a,b)=>a.length-b.length);
+  const roots=[];
+  for(const path of paths){
+    if(!roots.some(parent=>path===parent||path.startsWith(parent+'/')))roots.push(path);
+  }
+  return roots;
+}
 function renderList(){
   const root=$('fileList');
   root.replaceChildren();
@@ -568,6 +576,10 @@ async function refresh(){
     if(state.info&&!state.info[state.volume].ready)notify('Выбранное хранилище недоступно');
   }catch(error){
     if(ticket!==refreshSerial)return;
+    if(error.status===404&&path!=='/'){
+      state.paths[volume]='/';saveUiPrefs();notify('Сохранённая папка не найдена. Открыта корневая папка.');
+      return refresh();
+    }
     $('fileList').innerHTML='<div class="empty">Не удалось загрузить список: '+escapeText(error.message)+'</div>';
     $('itemCount').textContent='Нет данных';
     notify(error.message);
@@ -612,7 +624,7 @@ function closePreview(){
   $('preview').classList.remove('open');$('previewFrame').src='about:blank';document.body.style.overflow='';
 }
 function downloadZipSelected(){
-  const paths=Array.from(state.selected);if(!paths.length)return;
+  const paths=topLevelSelection();if(!paths.length)return;
   if(paths.length>100){notify('Для одного ZIP выберите не более 100 элементов');return;}
   const form=document.createElement('form');form.method='POST';form.action='/api/zip';form.style.display='none';
   const add=(name,value)=>{const input=document.createElement('input');input.type='hidden';input.name=name;input.value=value;form.appendChild(input);};
@@ -638,7 +650,7 @@ async function deleteItem(path){
   catch(error){notify(error.message);}
 }
 async function deleteSelected(){
-  const paths=Array.from(state.selected);
+  const paths=topLevelSelection();
   if(!paths.length)return;
   if(!confirm('Удалить выбранные элементы ('+paths.length+')? Все выбранные папки будут удалены вместе с содержимым.'))return;
   try{
@@ -647,7 +659,7 @@ async function deleteSelected(){
   }catch(error){notify(error.message);refresh();}
 }
 async function transferSelected(mode){
-  const paths=Array.from(state.selected);
+  const paths=topLevelSelection();
   if(!paths.length)return;
   const targetVolume=state.volume==='sd'?'flash':'sd';
   const storage=state.info&&state.info[targetVolume];
@@ -1256,6 +1268,7 @@ void handleTransfer() {
   const String sourcePath = normalizePath(server.arg("from"));
   const String targetPath = normalizePath(server.arg("to"));
   const String mode = server.arg("mode");
+  if (mode != "copy" && mode != "move") return sendError(400, "Неизвестный режим передачи.");
   if (!sourcePath.length() || sourcePath == "/" ||
       !targetPath.length() || targetPath == "/") {
     return sendError(400, "Некорректный путь передачи.");
