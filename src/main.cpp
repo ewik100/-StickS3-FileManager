@@ -645,7 +645,7 @@ void handleFlashInit() {
   if (!LittleFS.format()) return sendError(500, "Не удалось подготовить внутреннюю файловую систему.");
   flashMounted = LittleFS.begin(false);
   if (!flashMounted) return sendError(500, "Форматирование выполнено, но подключить файловую систему не удалось.");
-  server.send(200, "application/json", "{\\\"ok\\\":true}");
+  server.send(200, "application/json", "{\"ok\":true}");
 }
 
 void handleList() {
