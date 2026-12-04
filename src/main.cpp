@@ -175,7 +175,8 @@ h1{font-size:clamp(23px,4vw,31px);line-height:1.12;letter-spacing:-.035em;margin
 }
 @media(max-width:360px){
   .brand-sub{display:none}
-  .ip-pill{font-size:10px;padding:6px 8px}
+  .brand-title{font-size:12px;letter-spacing:.03em}
+  .ip-pill{font-size:10px;padding:6px 7px}
   .storage-space{font-size:10px}
   .btn{font-size:12px;padding:9px}
 }
@@ -714,8 +715,11 @@ void handleDelete() {
   const bool directory = entry.isDirectory();
   entry.close();
 
-  if (directory) return sendError(409, "Сначала удалите содержимое папки.");
-  if (!fs->remove(path)) return sendError(500, "Не удалось удалить файл.");
+  if (directory) {
+    if (!fs->rmdir(path)) return sendError(409, "Папка не пуста. Сначала удалите её содержимое.");
+  } else if (!fs->remove(path)) {
+    return sendError(500, "Не удалось удалить файл.");
+  }
   server.send(200, "application/json", "{\"ok\":true}");
 }
 
