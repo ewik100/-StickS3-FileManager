@@ -691,6 +691,8 @@ function maybeLoadMore(){
   const rect=sentinel.getBoundingClientRect();
   if(rect.top<window.innerHeight+500)setTimeout(()=>{if(state.hasMore&&!state.loadingMore)loadMore();},80);
 }
+window.addEventListener('scroll',maybeLoadMore,{passive:true});
+window.addEventListener('resize',maybeLoadMore);
 function escapeText(value){
   return String(value).replace(/[&<>"]/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
 }
