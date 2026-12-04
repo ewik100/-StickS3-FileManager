@@ -797,7 +797,7 @@ void handleView() {
   if(!path.length()||path=="/")return server.send(400,"text/plain; charset=utf-8","Некорректный путь.");
   File file=fs->open(path,FILE_READ);
   if(!file||file.isDirectory()){if(file)file.close();return server.send(404,"text/plain; charset=utf-8","Файл не найден.");}
-  String filename=baseName(path);filename.replace("\\"", "_");filename.replace("\\r", "_");filename.replace("\\n", "_");
+    String filename=baseName(path);filename.replace("\"", "_");filename.replace("\r", "_");filename.replace("\n", "_");filename.replace("\\", "_");
   server.sendHeader("Content-Disposition","inline; filename=\""+filename+"\"");
   server.sendHeader("Cache-Control","no-store");server.streamFile(file,contentTypeForPath(path));file.close();
 }
