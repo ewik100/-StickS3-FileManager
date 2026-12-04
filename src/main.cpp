@@ -293,7 +293,7 @@ function showStats(volume, data){
   const ready=!!(data&&data.ready);
   badge.textContent=ready?'Доступно':'Нет доступа';
   badge.classList.toggle('off',!ready);
-  space.textContent=ready?('Свободно '+formatBytes(data.free)+' · Всего '+formatBytes(data.total)):'Проверьте хранилище';
+  space.textContent=ready?('Свободно '+formatBytes(data.free)+' · Всего '+formatBytes(data.total)):'Нет ФС · нажмите, чтобы создать';
   card.classList.toggle('active',state.volume===volume);
 }
 function renderStats(data){
@@ -310,6 +310,14 @@ function setVolume(volume){
   $('sdCard').classList.toggle('active',volume==='sd');
   $('flashCard').classList.toggle('active',volume==='flash');
   refresh();
+}
+function openFlashStorage(){
+  if(!state.info||state.info.flash.ready){setVolume('flash');return;}
+  if(!confirm('Внутренняя файловая система ещё не создана. Инициализировать её сейчас? Это очистит только раздел внутренней памяти.'))return;
+  const body=new URLSearchParams({confirm:'format'});
+  request('/api/flash/init',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body})
+    .then(()=>{notify('Внутренняя память подготовлена');setVolume('flash');})
+    .catch(error=>notify(error.message));
 }
 function updateSelection(){
   const count=state.selected.size;
@@ -479,7 +487,7 @@ function uploadFiles(files){
 }
 $('refreshBtn').addEventListener('click',refresh);
 $('sdCard').addEventListener('click',()=>setVolume('sd'));
-$('flashCard').addEventListener('click',()=>setVolume('flash'));
+$('flashCard').addEventListener('click',openFlashStorage);
 $('sdTab').addEventListener('click',()=>setVolume('sd'));
 $('flashTab').addEventListener('click',()=>setVolume('flash'));
 $('upBtn').addEventListener('click',goUp);
@@ -629,6 +637,15 @@ void handleInfo() {
     storageStats(flashMounted ? static_cast<FS *>(&LittleFS) : nullptr, flashTotal, flashUsed) +
     ",\"ssid\":\"" + String(AP_SSID) + "\",\"ip\":\"" + WiFi.softAPIP().toString() + "\"}";
   server.send(200, "application/json; charset=utf-8", response);
+}
+
+void handleFlashInit() {
+  if (flashMounted) return sendError(409, "Внутренняя память уже доступна.");
+  if (server.arg("confirm") != "format") return sendError(400, "Требуется подтверждение инициализации.");
+  if (!LittleFS.format()) return sendError(500, "Не удалось подготовить внутреннюю файловую систему.");
+  flashMounted = LittleFS.begin(false);
+  if (!flashMounted) return sendError(500, "Форматирование выполнено, но подключить файловую систему не удалось.");
+  server.send(200, "application/json", "{\\\"ok\\\":true}");
 }
 
 void handleList() {
@@ -1005,6 +1022,7 @@ void setupServer() {
     server.send_P(200, "text/html; charset=utf-8", INDEX_HTML);
   });
   server.on("/api/info", HTTP_GET, handleInfo);
+  server.on("/api/flash/init", HTTP_POST, handleFlashInit);
   server.on("/api/list", HTTP_GET, handleList);
   server.on("/api/mkdir", HTTP_POST, handleMakeDirectory);
   server.on("/api/rename", HTTP_POST, handleRename);
@@ -1024,14 +1042,15 @@ void setup() {
   M5.begin(config);
   M5.Display.setRotation(1);
 
-  preferences.begin("stick-files", false);
-  wifiPassword = preferences.getString("password", "");
+  // Keep the original NVS namespace/key so upgrades preserve the saved AP password.
+  preferences.begin("fmgr", false);
+  wifiPassword = preferences.getString("pass", "");
   if (wifiPassword.length() < 8) {
     char passwordBuffer[16];
     snprintf(passwordBuffer, sizeof(passwordBuffer), "S3-%08lX",
              static_cast<unsigned long>(esp_random()));
     wifiPassword = passwordBuffer;
-    preferences.putString("password", wifiPassword);
+    preferences.putString("pass", wifiPassword);
   }
 
   sdSPI.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
