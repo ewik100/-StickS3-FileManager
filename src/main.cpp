@@ -452,14 +452,14 @@ async function renameItem(path){
   }catch(error){notify(error.message);}
 }
 async function deleteItem(path){
-  if(!confirm('Удалить «'+basename(path)+'»? Папки должны быть пустыми.'))return;
+  if(!confirm('Удалить «'+basename(path)+'»? Если это папка, её содержимое тоже будет удалено.'))return;
   try{await post('/api/delete',{path});state.selected.delete(path);notify('Удалено');refresh();}
   catch(error){notify(error.message);}
 }
 async function deleteSelected(){
   const paths=Array.from(state.selected);
   if(!paths.length)return;
-  if(!confirm('Удалить выбранные элементы ('+paths.length+')? Папки должны быть пустыми.'))return;
+  if(!confirm('Удалить выбранные элементы ('+paths.length+')? Все выбранные папки будут удалены вместе с содержимым.'))return;
   try{
     for(const path of paths) await post('/api/delete',{path});
     state.selected.clear();notify('Выбранные элементы удалены');refresh();
