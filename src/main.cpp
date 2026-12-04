@@ -711,12 +711,29 @@ function preview(path){
 function closePreview(){
   $('preview').classList.remove('open');$('previewFrame').src='about:blank';document.body.style.overflow='';
 }
-function downloadZipSelected(){
+async function downloadZipSelected(){
   const paths=topLevelSelection();if(!paths.length)return;
   if(paths.length>100){notify('Для одного ZIP выберите не более 100 элементов');return;}
-  const form=document.createElement('form');form.method='POST';form.action='/api/zip';form.style.display='none';
-  const add=(name,value)=>{const input=document.createElement('input');input.type='hidden';input.name=name;input.value=value;form.appendChild(input);};
-  add('vol',state.volume);add('paths',paths.join('\n'));document.body.appendChild(form);form.submit();setTimeout(()=>form.remove(),1500);
+  const button=$('zipBtn');const original=button.textContent;
+  button.disabled=true;button.textContent='Создание ZIP…';
+  try{
+    const body=new URLSearchParams();
+    body.set('vol',state.volume);body.set('paths',paths.join('\n'));
+    const response=await fetch('/api/zip',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8'},body:body.toString(),cache:'no-store'});
+    if(!response.ok){
+      let message='HTTP '+response.status;
+      try{const data=await response.json();if(data.error)message=data.error;}catch(_){}
+      throw new Error(message);
+    }
+    const blob=await response.blob();
+    if(!blob.size)throw new Error('Сервер вернул пустой ZIP-файл');
+    const url=URL.createObjectURL(blob);
+    const link=document.createElement('a');link.href=url;link.download='StickS3-files.zip';
+    link.style.display='none';document.body.appendChild(link);link.click();link.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),60000);
+    notify('ZIP создан · '+formatBytes(blob.size));
+  }catch(error){notify('Не удалось создать ZIP: '+error.message);}
+  finally{button.disabled=false;button.textContent=original;}
 }
 async function folder(){
   const name=prompt('Название новой папки');
