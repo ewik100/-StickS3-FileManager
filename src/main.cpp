@@ -31,6 +31,7 @@ File uploadFile;
 FS *uploadFS = nullptr;
 String uploadTarget;
 bool uploadFailed = false;
+bool uploadCreated = false;
 String uploadError;
 
 uint8_t transferBuffer[2048];
@@ -302,6 +303,7 @@ function renderStats(data){
 function setVolume(volume){
   if(volume!=='sd'&&volume!=='flash') return;
   state.volume=volume;
+  state.selected.clear();
   $('sdTab').classList.toggle('active',volume==='sd');
   $('flashTab').classList.toggle('active',volume==='flash');
   $('sdCard').classList.toggle('active',volume==='sd');
@@ -870,6 +872,7 @@ void handleUploadStream() {
     uploadFS = nullptr;
     uploadTarget = "";
     uploadFailed = false;
+    uploadCreated = false;
     uploadError = "";
 
     uploadFS = volumeFS(server.arg("vol"));
@@ -897,6 +900,8 @@ void handleUploadStream() {
     if (!uploadFile) {
       uploadFailed = true;
       uploadError = "Не удалось создать файл. Проверьте свободное место.";
+    } else {
+      uploadCreated = true;
     }
   } else if (upload.status == UPLOAD_FILE_WRITE) {
     if (!uploadFailed && uploadFile) {
@@ -911,10 +916,10 @@ void handleUploadStream() {
       uploadFile.flush();
       uploadFile.close();
     }
-    if (uploadFailed && uploadFS && uploadTarget.length()) uploadFS->remove(uploadTarget);
+    if (uploadFailed && uploadCreated && uploadFS && uploadTarget.length()) uploadFS->remove(uploadTarget);
   } else if (upload.status == UPLOAD_FILE_ABORTED) {
     if (uploadFile) uploadFile.close();
-    if (uploadFS && uploadTarget.length()) uploadFS->remove(uploadTarget);
+    if (uploadCreated && uploadFS && uploadTarget.length()) uploadFS->remove(uploadTarget);
     uploadFailed = true;
     if (!uploadError.length()) uploadError = "Загрузка отменена.";
   }
@@ -929,6 +934,7 @@ void handleUploadDone() {
   uploadFS = nullptr;
   uploadTarget = "";
   uploadFailed = false;
+  uploadCreated = false;
   uploadError = "";
 }
 
