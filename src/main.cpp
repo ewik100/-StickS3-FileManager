@@ -240,6 +240,42 @@ h1{font-size:clamp(23px,4vw,31px);line-height:1.12;letter-spacing:-.035em;margin
   .storage-space{font-size:10px}
   .btn{font-size:12px;padding:9px}
 }
+
+/* Mobile-first polish and interaction states */
+button,.tab,.storage,.file-row,.crumb{ -webkit-tap-highlight-color:transparent }
+.btn,.tab,.storage,.up,.actions summary{transition:background .16s ease,border-color .16s ease,transform .12s ease,box-shadow .16s ease}
+.btn:hover:not(:disabled),.tab:hover,.storage:hover,.up:hover,.actions summary:hover{border-color:#5de0c288;box-shadow:0 4px 16px #02071144}
+.search{min-height:42px}
+.file-row:focus-within{background:#173047}
+.file-row.selected{background:#173b3a}
+.toast{position:fixed;left:50%;bottom:max(18px,env(safe-area-inset-bottom));z-index:60;max-width:min(92vw,560px);padding:11px 16px;border:1px solid #42627c;border-radius:13px;background:#17283d;color:var(--text);box-shadow:0 12px 36px #0009;opacity:0;pointer-events:none;transform:translate(-50%,12px);transition:opacity .2s,transform .2s;font-size:13px;text-align:center}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+@media(max-width:620px){
+ main{padding:16px 12px 30px}
+ .top-inner{padding:10px 12px}
+ .intro{align-items:flex-start}
+ .storage-grid{gap:8px}
+ .storage{padding:12px}
+ .metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+ .metric{padding:9px 11px}
+ .metric b{font-size:17px}
+ .toolbar{padding:10px;border-radius:15px}
+ .tool-row{gap:7px}
+ .tool-row>.btn{flex:1 1 auto}
+ .search-wrap{flex-basis:100%}
+ .secondary-row{align-items:stretch}
+ .control-label{flex:1 1 44%;justify-content:space-between}
+ .control-label select{max-width:60%}
+ .view-toggle{margin-left:0;flex:1 1 100%}
+ .selection-line{align-items:flex-start;flex-direction:column}
+ .selection-actions{width:100%}
+ .selection-actions .btn{flex:1 1 auto}
+ .file-row{grid-template-columns:22px 24px minmax(0,1fr) 34px;gap:7px;padding:10px}
+ .file-list.grid-view{grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:7px;padding:7px}
+ .grid-view .file-row{padding:9px;min-height:88px}
+ .ip-pill{font-size:10px;padding:6px 8px}
+}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
 </style>
 </head>
 <body>
@@ -291,7 +327,7 @@ h1{font-size:clamp(23px,4vw,31px);line-height:1.12;letter-spacing:-.035em;margin
     <div class="tool-row secondary-row">
       <label class="control-label"><span>Показывать</span><select id="filterSelect"><option value="all">Всё</option><option value="files">Только файлы</option><option value="folders">Только папки</option></select></label>
       <label class="control-label"><span>Сортировка</span><select id="sortSelect"><option value="name">По имени</option><option value="size">По размеру</option><option value="type">По типу</option></select></label>
-      <button class="btn subtle view-toggle" id="viewBtn" type="button" aria-pressed="false">▦ Карточки</button>
+      <button class="btn subtle" id="sortDirectionBtn" type="button" aria-label="Изменить направление сортировки">↑ А–Я</button>\n      <button class="btn subtle view-toggle" id="viewBtn" type="button" aria-pressed="false">▦ Карточки</button>
     </div>
   </section>
 
@@ -523,7 +559,7 @@ function renderList(){
   }
   for(const item of items){
     const path=joinPath(currentPath(),item.name);
-    const row=document.createElement('article');row.className='file-row';
+    const row=document.createElement('article');row.className='file-row'+(state.selected.has(path)?' selected':'');
     const checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.className='check';
     checkbox.checked=state.selected.has(path);checkbox.setAttribute('aria-label','Выбрать '+item.name);
     checkbox.addEventListener('change',()=>{if(checkbox.checked)state.selected.add(path);else state.selected.delete(path);updateSelection();});
@@ -653,10 +689,14 @@ async function deleteSelected(){
   const paths=topLevelSelection();
   if(!paths.length)return;
   if(!confirm('Удалить выбранные элементы ('+paths.length+')? Все выбранные папки будут удалены вместе с содержимым.'))return;
-  try{
-    for(const path of paths) await post('/api/delete',{path});
-    state.selected.clear();notify('Выбранные элементы удалены');refresh();
-  }catch(error){notify(error.message);refresh();}
+  let removed=0;const failures=[];
+  for(const path of paths){
+    try{await post('/api/delete',{path});removed++;state.selected.delete(path);}
+    catch(error){failures.push(basename(path)+': '+error.message);}
+  }
+  refresh();
+  if(failures.length)notify('Удалено: '+removed+' из '+paths.length+'. Ошибки: '+failures.slice(0,2).join(' | '));
+  else notify('Удалено элементов: '+removed);
 }
 async function transferSelected(mode){
   const paths=topLevelSelection();
@@ -751,10 +791,10 @@ $('sdCard').classList.toggle('active',state.volume==='sd');
 $('flashCard').classList.toggle('active',state.volume==='flash');
 $('filterSelect').value=state.filter;
 $('sortSelect').value=state.sort;
-$('viewBtn').textContent=state.view==='grid'?'☰ Список':'▦ Карточки';
+$('viewBtn').textContent=state.view==='grid'?'☰ Список':'▦ Карточки';\n$('sortDirectionBtn').textContent=state.sortDesc?'↓ Я–А':'↑ А–Я';
 $('viewBtn').setAttribute('aria-pressed',String(state.view==='grid'));
 $('filterSelect').addEventListener('change',()=>{state.filter=$('filterSelect').value;saveUiPrefs();renderList();});
-$('sortSelect').addEventListener('change',()=>{state.sort=$('sortSelect').value;saveUiPrefs();renderList();});
+$('sortSelect').addEventListener('change',()=>{state.sort=$('sortSelect').value;saveUiPrefs();renderList();});\n$('sortDirectionBtn').addEventListener('click',()=>{state.sortDesc=!state.sortDesc;$('sortDirectionBtn').textContent=state.sortDesc?'↓ Я–А':'↑ А–Я';saveUiPrefs();renderList();});
 $('viewBtn').addEventListener('click',()=>{
   state.view=state.view==='list'?'grid':'list';
   $('viewBtn').textContent=state.view==='grid'?'☰ Список':'▦ Карточки';
