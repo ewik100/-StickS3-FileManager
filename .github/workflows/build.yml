@@ -26,6 +26,21 @@ jobs:
       - name: Install PlatformIO
         run: python -m pip install --upgrade platformio
 
+      - name: Check embedded browser JavaScript
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from pathlib import Path
+          import re
+          source = Path("src/main.cpp").read_text(encoding="utf-8")
+          match = re.search(r"<script>(.*?)</script>", source, re.S)
+          if not match:
+              raise SystemExit("Embedded browser script not found")
+          Path("/tmp/filehub-ui.js").write_text(match.group(1), encoding="utf-8")
+          PY
+          node --check /tmp/filehub-ui.js
+
       - name: Compile StickS3 firmware
         run: pio run -e sticks3
 
