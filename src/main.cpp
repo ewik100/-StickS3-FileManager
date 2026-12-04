@@ -17,6 +17,8 @@ constexpr int SD_CS = 7;
 constexpr uint32_t SD_SPI_HZ = 10000000;
 constexpr uint16_t MAX_LIST_ITEMS = 100;
 constexpr uint16_t MAX_TRANSFER_ITEMS = 500;
+constexpr uint16_t MAX_ZIP_SELECTIONS = 100;
+constexpr uint16_t MAX_ZIP_ENTRIES = 500;
 constexpr uint8_t MAX_TREE_DEPTH = 10;
 
 const char *const AP_SSID = "StickS3-FileManager";
@@ -33,6 +35,7 @@ FS *uploadFS = nullptr;
 String uploadTarget;
 bool uploadFailed = false;
 bool uploadCreated = false;
+uint64_t uploadBytesReceived = 0;
 String uploadError;
 
 uint8_t transferBuffer[2048];
@@ -429,10 +432,10 @@ function closePreview(){
 }
 function downloadZipSelected(){
   const paths=Array.from(state.selected);if(!paths.length)return;
-  if(paths.length>40){notify('Для одного ZIP выберите не более 40 элементов');return;}
+  if(paths.length>100){notify('Для одного ZIP выберите не более 100 элементов');return;}
   const form=document.createElement('form');form.method='POST';form.action='/api/zip';form.style.display='none';
   const add=(name,value)=>{const input=document.createElement('input');input.type='hidden';input.name=name;input.value=value;form.appendChild(input);};
-  add('vol',state.volume);paths.forEach(path=>add('p',path));document.body.appendChild(form);form.submit();setTimeout(()=>form.remove(),1500);
+  add('vol',state.volume);add('paths',paths.join('\n'));document.body.appendChild(form);form.submit();setTimeout(()=>form.remove(),1500);
 }
 async function folder(){
   const name=prompt('Название новой папки');
@@ -784,6 +787,7 @@ String contentTypeForPath(const String &path) {
   if(lower.endsWith(".html")||lower.endsWith(".htm"))return "text/html; charset=utf-8";
   if(lower.endsWith(".json"))return "application/json; charset=utf-8";
   if(lower.endsWith(".xml"))return "application/xml; charset=utf-8";
+  if(lower.endsWith(".js")||lower.endsWith(".css")||lower.endsWith(".c")||lower.endsWith(".h")||lower.endsWith(".cpp")||lower.endsWith(".py")||lower.endsWith(".ini")||lower.endsWith(".yaml")||lower.endsWith(".yml"))return "text/plain; charset=utf-8";
   if(lower.endsWith(".jpg")||lower.endsWith(".jpeg"))return "image/jpeg";
   if(lower.endsWith(".png"))return "image/png";if(lower.endsWith(".gif"))return "image/gif";
   if(lower.endsWith(".webp"))return "image/webp";if(lower.endsWith(".svg"))return "image/svg+xml";
@@ -798,8 +802,14 @@ void handleView() {
   File file=fs->open(path,FILE_READ);
   if(!file||file.isDirectory()){if(file)file.close();return server.send(404,"text/plain; charset=utf-8","Файл не найден.");}
     String filename=baseName(path);filename.replace("\"", "_");filename.replace("\r", "_");filename.replace("\n", "_");filename.replace("\\", "_");
+  String lower=path;lower.toLowerCase();
+  String mime=contentTypeForPath(path);
+  if(lower.endsWith(".html")||lower.endsWith(".htm"))mime="text/plain; charset=utf-8";
   server.sendHeader("Content-Disposition","inline; filename=\""+filename+"\"");
-  server.sendHeader("Cache-Control","no-store");server.streamFile(file,contentTypeForPath(path));file.close();
+  server.sendHeader("Cache-Control","no-store");
+  server.sendHeader("X-Content-Type-Options","nosniff");
+  if(lower.endsWith(".svg"))server.sendHeader("Content-Security-Policy","sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:");
+  server.streamFile(file,mime);file.close();
 }
 void handleDownload() {
   FS *fs = volumeFS(server.arg("vol"));
@@ -852,7 +862,7 @@ bool removeRecursive(FS *fs, const String &path, uint8_t depth) {
   return fs->rmdir(path);
 }
 
-struct ZipEntry { String path; String name; uint32_t size=0; uint32_t crc=0; uint32_t offset=0; };
+struct ZipEntry { String path; String name; uint32_t size=0; uint32_t crc=0; uint32_t offset=0; bool directory=false; };
 uint32_t crc32Update(uint32_t crc,const uint8_t *data,size_t length){
   for(size_t i=0;i<length;++i){crc^=data[i];for(uint8_t bit=0;bit<8;++bit)crc=(crc>>1)^(0xEDB88320UL&(0-(crc&1)));}return crc;
 }
@@ -863,9 +873,11 @@ bool scanZipFile(FS *fs,const String &path,uint32_t &size,uint32_t &crc){
   bool complete=!file.available();file.close();crc=value^0xFFFFFFFFUL;return complete;
 }
 bool collectZipEntries(FS *fs,const String &path,const String &zipName,uint8_t depth,std::vector<ZipEntry> &entries){
-  if(!fs||depth>MAX_TREE_DEPTH||entries.size()>=200)return false;
+  if(!fs||depth>MAX_TREE_DEPTH||entries.size()>=MAX_ZIP_ENTRIES)return false;
   File node=fs->open(path,FILE_READ);if(!node)return false;bool dir=node.isDirectory();node.close();
   if(!dir){ZipEntry item;item.path=path;item.name=zipName;if(item.name.length()>240||!scanZipFile(fs,path,item.size,item.crc))return false;entries.push_back(item);return true;}
+  ZipEntry directoryEntry;directoryEntry.path=path;directoryEntry.name=zipName+"/";directoryEntry.directory=true;
+  if(directoryEntry.name.length()>240)return false;entries.push_back(directoryEntry);
   File folder=fs->open(path);if(!folder||!folder.isDirectory()){if(folder)folder.close();return false;}
   bool ok=true;File child=folder.openNextFile();
   while(child){String childName=baseName(String(child.name()));child.close();
@@ -880,12 +892,28 @@ void zipU32(uint32_t v){uint8_t b[4]={uint8_t(v),uint8_t(v>>8),uint8_t(v>>16),ui
 void handleZip(){
   FS *fs=volumeFS(server.arg("vol"));if(!fs)return sendError(503,"Хранилище недоступно.");
   std::vector<ZipEntry> entries;
-  for(int i=0;i<server.args();++i)if(server.argName(i)=="p"){
-    String path=normalizePath(server.arg(i));if(!path.length()||path=="/")return sendError(400,"Некорректный путь в выборе.");
-    if(!collectZipEntries(fs,path,baseName(path),0,entries))return sendError(400,"Не удалось прочитать выбранный файл или папку.");
+  auto addPath=[&](const String &raw)->bool{
+    String path=normalizePath(raw);if(!path.length()||path=="/")return false;
+    return collectZipEntries(fs,path,baseName(path),0,entries);
+  };
+  if(server.hasArg("paths")){
+    String paths=server.arg("paths");int start=0;uint16_t selected=0;
+    while(start<=paths.length()){
+      int end=paths.indexOf('\n',start);if(end<0)end=paths.length();
+      String raw=paths.substring(start,end);
+      if(raw.length()){if(++selected>MAX_ZIP_SELECTIONS)return sendError(413,"Выберите не более 100 элементов.");
+        if(!addPath(raw))return sendError(400,"Не удалось прочитать один из выбранных файлов или папок.");}
+      if(end==paths.length())break;start=end+1;
+    }
+  }else{
+    uint16_t selected=0;
+    for(int i=0;i<server.args();++i)if(server.argName(i)=="p"){
+      if(++selected>MAX_ZIP_SELECTIONS)return sendError(413,"Выберите не более 100 элементов.");
+      if(!addPath(server.arg(i)))return sendError(400,"Не удалось прочитать один из выбранных файлов или папок.");
+    }
   }
   if(entries.empty())return sendError(400,"Не выбраны файлы.");
-  if(entries.size()>200)return sendError(413,"Слишком много файлов для ZIP.");
+  if(entries.size()>MAX_ZIP_ENTRIES)return sendError(413,"Слишком много файлов для ZIP.");
   uint64_t total=0;for(const auto &e:entries)total+=e.size;
   if(total>0xFFFFFFFFULL)return sendError(413,"Размер превышает лимит ZIP32.");
   server.setContentLength(CONTENT_LENGTH_UNKNOWN);server.sendHeader("Content-Disposition","attachment; filename=\"StickS3-files.zip\"");
@@ -895,6 +923,7 @@ void handleZip(){
     e.offset=offset;zipU32(0x04034b50);zipU16(20);zipU16(0x0800);zipU16(0);zipU16(0);zipU16(0);
     zipU32(e.crc);zipU32(e.size);zipU32(e.size);zipU16(uint16_t(e.name.length()));zipU16(0);
     zipWrite(reinterpret_cast<const uint8_t*>(e.name.c_str()),e.name.length());offset+=30+e.name.length();
+    if(e.directory)continue;
     File file=fs->open(e.path,FILE_READ);if(!file||file.isDirectory()){if(file)file.close();return;}
     uint32_t sent=0;while(file.available()&&sent<e.size){size_t n=file.read(buffer,sizeof(buffer));if(!n)break;zipWrite(buffer,n);sent+=n;offset+=n;yield();}
     file.close();if(sent!=e.size)return;
@@ -1013,6 +1042,7 @@ void handleUploadStream() {
     uploadTarget = "";
     uploadFailed = false;
     uploadCreated = false;
+    uploadBytesReceived = 0;
     uploadError = "";
 
     uploadFS = volumeFS(server.arg("vol"));
@@ -1051,11 +1081,17 @@ void handleUploadStream() {
       if (written != upload.currentSize) {
         uploadFailed = true;
         uploadError = "Записано не всё содержимое файла. Проверьте свободное место и файловую систему.";
+      } else {
+        uploadBytesReceived += written;
       }
     }
   } else if (upload.status == UPLOAD_FILE_END) {
     if (uploadFile) {
       uploadFile.flush();
+      if (uploadFile.size() != uploadBytesReceived) {
+        uploadFailed = true;
+        uploadError = "Размер записанного файла не совпал с полученными данными.";
+      }
       uploadFile.close();
     }
     if (uploadFailed && uploadCreated && uploadFS && uploadTarget.length()) uploadFS->remove(uploadTarget);
