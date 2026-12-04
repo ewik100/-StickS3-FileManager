@@ -715,25 +715,38 @@ async function downloadZipSelected(){
   const paths=topLevelSelection();if(!paths.length)return;
   if(paths.length>100){notify('Для одного ZIP выберите не более 100 элементов');return;}
   const button=$('zipBtn');const original=button.textContent;
-  button.disabled=true;button.textContent='Создание ZIP…';
+  button.disabled=true;button.setAttribute('aria-busy','true');button.textContent='Создание ZIP…';
   try{
     const body=new URLSearchParams();
     body.set('vol',state.volume);body.set('paths',paths.join('\n'));
-    const response=await fetch('/api/zip',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8'},body:body.toString(),cache:'no-store'});
+    const response=await fetch('/api/zip',{
+      method:'POST',
+      headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8','Accept':'application/zip'},
+      body:body.toString(),cache:'no-store'
+    });
     if(!response.ok){
-      let message='HTTP '+response.status;
-      try{const data=await response.json();if(data.error)message=data.error;}catch(_){}
+      const raw=await response.text();let message='HTTP '+response.status;
+      try{const data=JSON.parse(raw);if(data.error)message=data.error;}
+      catch(_){if(raw.trim())message=raw.trim().slice(0,180);}
       throw new Error(message);
     }
+    const contentType=(response.headers.get('content-type')||'').toLowerCase();
+    if(contentType&&!contentType.includes('application/zip')&&!contentType.includes('application/octet-stream'))
+      throw new Error('Устройство вернуло не ZIP, а '+contentType);
     const blob=await response.blob();
-    if(!blob.size)throw new Error('Сервер вернул пустой ZIP-файл');
+    if(blob.size<22)throw new Error('Архив пустой или передан не полностью');
+    const signature=new Uint8Array(await blob.slice(0,4).arrayBuffer());
+    if(signature[0]!==0x50||signature[1]!==0x4b||
+       !((signature[2]===0x03&&signature[3]===0x04)||(signature[2]===0x05&&signature[3]===0x06)))
+      throw new Error('Полученные данные не являются ZIP-архивом');
     const url=URL.createObjectURL(blob);
     const link=document.createElement('a');link.href=url;link.download='StickS3-files.zip';
-    link.style.display='none';document.body.appendChild(link);link.click();link.remove();
-    setTimeout(()=>URL.revokeObjectURL(url),60000);
-    notify('ZIP создан · '+formatBytes(blob.size));
-  }catch(error){notify('Не удалось создать ZIP: '+error.message);}
-  finally{button.disabled=false;button.textContent=original;}
+    link.rel='noopener';link.style.display='none';document.body.appendChild(link);
+    link.click();link.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),120000);
+    notify('ZIP готов · '+formatBytes(blob.size)+' · скачивание началось');
+  }catch(error){notify('ZIP не создан: '+error.message);}
+  finally{button.disabled=false;button.removeAttribute('aria-busy');button.textContent=original;}
 }
 async function folder(){
   const name=prompt('Название новой папки');
@@ -1265,10 +1278,26 @@ uint32_t crc32Update(uint32_t crc,const uint8_t *data,size_t length){
   for(size_t i=0;i<length;++i){crc^=data[i];for(uint8_t bit=0;bit<8;++bit)crc=(crc>>1)^(0xEDB88320UL&(0-(crc&1)));}return crc;
 }
 bool scanZipFile(FS *fs,const String &path,uint32_t &size,uint32_t &crc){
-  File file=fs->open(path,FILE_READ);if(!file||file.isDirectory()){if(file)file.close();return false;}
-  size=static_cast<uint32_t>(file.size());uint8_t buffer[2048];uint32_t value=0xFFFFFFFFUL;
-  while(file.available()){size_t count=file.read(buffer,sizeof(buffer));if(!count)break;value=crc32Update(value,buffer,count);yield();}
-  bool complete=!file.available();file.close();crc=value^0xFFFFFFFFUL;return complete;
+  File file=fs->open(path,FILE_READ);
+  if(!file||file.isDirectory()){if(file)file.close();return false;}
+  const uint64_t originalSize=static_cast<uint64_t>(file.size());
+  if(originalSize>0xFFFFFFFFULL){file.close();return false;}
+  size=static_cast<uint32_t>(originalSize);
+  uint8_t buffer[2048];
+  uint32_t value=0xFFFFFFFFUL;
+  uint64_t scanned=0;
+  bool ok=true;
+  while(scanned<originalSize){
+    const size_t wanted=static_cast<size_t>(min<uint64_t>(sizeof(buffer),originalSize-scanned));
+    const size_t count=file.read(buffer,wanted);
+    if(!count){ok=false;break;}
+    value=crc32Update(value,buffer,count);
+    scanned+=count;
+    yield();
+  }
+  file.close();
+  crc=value^0xFFFFFFFFUL;
+  return ok&&scanned==originalSize;
 }
 bool collectZipEntries(FS *fs,const String &path,const String &zipName,uint8_t depth,std::vector<ZipEntry> &entries){
   if(!fs||depth>MAX_TREE_DEPTH||entries.size()>=MAX_ZIP_ENTRIES)return false;
@@ -1312,19 +1341,34 @@ void handleZip(){
   }
   if(entries.empty())return sendError(400,"Не выбраны файлы.");
   if(entries.size()>MAX_ZIP_ENTRIES)return sendError(413,"Слишком много файлов для ZIP.");
-  uint64_t total=0;for(const auto &e:entries)total+=e.size;
-  if(total>0xFFFFFFFFULL)return sendError(413,"Размер превышает лимит ZIP32.");
-  server.setContentLength(CONTENT_LENGTH_UNKNOWN);server.sendHeader("Content-Disposition","attachment; filename=\"StickS3-files.zip\"");
-  server.sendHeader("Cache-Control","no-store");server.send(200,"application/zip","");
+  uint64_t archiveSize=22;
+  for(const auto &e:entries){
+    archiveSize+=static_cast<uint64_t>(e.size)+30ULL+e.name.length();
+    archiveSize+=46ULL+e.name.length();
+    if(archiveSize>0xFFFFFFFFULL)return sendError(413,"Архив превышает лимит ZIP32. Уменьшите выбор.");
+  }
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server.sendHeader("Content-Disposition","attachment; filename=\"StickS3-files.zip\"");
+  server.sendHeader("Cache-Control","no-store");
+  server.sendHeader("X-Content-Type-Options","nosniff");
+  server.send(200,"application/zip","");
   uint32_t offset=0;uint8_t buffer[2048];
   for(auto &e:entries){
     e.offset=offset;zipU32(0x04034b50);zipU16(20);zipU16(0x0800);zipU16(0);zipU16(0);zipU16(0);
     zipU32(e.crc);zipU32(e.size);zipU32(e.size);zipU16(uint16_t(e.name.length()));zipU16(0);
     zipWrite(reinterpret_cast<const uint8_t*>(e.name.c_str()),e.name.length());offset+=30+e.name.length();
     if(e.directory)continue;
-    File file=fs->open(e.path,FILE_READ);if(!file||file.isDirectory()){if(file)file.close();return;}
-    uint32_t sent=0;while(file.available()&&sent<e.size){size_t n=file.read(buffer,sizeof(buffer));if(!n)break;zipWrite(buffer,n);sent+=n;offset+=n;yield();}
-    file.close();if(sent!=e.size)return;
+    File file=fs->open(e.path,FILE_READ);
+    if(!file||file.isDirectory()){if(file)file.close();return;}
+    uint32_t sent=0;
+    while(sent<e.size){
+      const size_t wanted=min<size_t>(sizeof(buffer),static_cast<size_t>(e.size-sent));
+      const size_t n=file.read(buffer,wanted);
+      if(!n){file.close();return;}
+      zipWrite(buffer,n);sent+=n;offset+=n;yield();
+    }
+    file.close();
+    if(sent!=e.size)return;
   }
   uint32_t centralOffset=offset;
   for(const auto &e:entries){
