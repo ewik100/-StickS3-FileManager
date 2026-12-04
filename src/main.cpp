@@ -108,8 +108,12 @@ h1{font-size:clamp(23px,4vw,31px);line-height:1.12;letter-spacing:-.035em;margin
 .tab.active{background:#1b3d45;border-color:#4bcbb0;color:#a6f8e5}
 .tool-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .search-wrap{flex:1 1 190px;min-width:130px}
+.search-wrap{display:flex;align-items:center;gap:6px}
 .search{width:100%;min-width:0;border:1px solid var(--line);background:#0b1422;color:var(--text);
   border-radius:11px;padding:10px 12px}
+.search-clear{flex:0 0 38px;width:38px;height:42px;border:1px solid var(--line);border-radius:11px;background:#17263b;color:#b8c9dd;font-size:18px}
+.search-clear:disabled{opacity:.35;cursor:default}
+.search-clear:not(:disabled):hover{border-color:var(--accent);color:var(--accent)}
 .secondary-row{margin-top:9px;padding-top:10px;border-top:1px solid #26385199}
 .control-label{display:flex;align-items:center;gap:7px;color:var(--muted);font-size:11px}
 .control-label select{max-width:145px;border:1px solid var(--line);border-radius:10px;padding:8px 9px;background:#0b1422;color:var(--text);font:inherit}
@@ -297,6 +301,10 @@ button,.tab,.storage,.file-row,.crumb{ -webkit-tap-highlight-color:transparent }
  .btn,.tab,.up{min-height:42px}
  .actions summary{width:38px;height:38px}
 }
+.file-row:focus-within{outline:1px solid #65d9c155;outline-offset:-1px}
+.actions[open] .menu{animation:menuIn .12s ease-out}
+@keyframes menuIn{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:translateY(0)}}
+@media(max-width:600px){.search-clear{flex-basis:42px;width:42px}}
 </style>
 </head>
 <body>
@@ -340,7 +348,7 @@ button,.tab,.storage,.file-row,.crumb{ -webkit-tap-highlight-color:transparent }
       <button class="tab" id="flashTab" data-volume="flash" type="button">Внутренняя память</button>
     </div>
     <div class="tool-row">
-      <label class="search-wrap"><input class="search" id="search" type="search" placeholder="Поиск файлов и папок…" autocomplete="off"></label>
+      <label class="search-wrap"><input class="search" id="search" type="search" placeholder="Поиск файлов и папок…" autocomplete="off"><button class="search-clear" id="clearSearchBtn" type="button" aria-label="Очистить поиск" title="Очистить поиск" disabled>×</button></label>
       <button class="btn primary" id="uploadBtn" type="button">＋ Загрузить</button>
       <button class="btn subtle" id="folderBtn" type="button">＋ Папка</button>
       <button class="btn subtle" id="selectBtn" type="button">Выбрать всё</button>
@@ -407,6 +415,7 @@ const state = {volume:['sd','flash'].includes(savedPrefs.volume)?savedPrefs.volu
 let toastTimer = 0;
 let refreshSerial = 0;
 let searchTimer = 0;
+let lastSelectedIndex = -1;
 function notify(message){
   $('toast').textContent = message;
   $('toast').classList.add('show');
@@ -584,7 +593,14 @@ function renderList(){
     const row=document.createElement('article');row.className='file-row'+(state.selected.has(path)?' selected':'');
     const checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.className='check';
     checkbox.checked=state.selected.has(path);checkbox.setAttribute('aria-label','Выбрать '+item.name);
-    checkbox.addEventListener('change',()=>{if(checkbox.checked)state.selected.add(path);else state.selected.delete(path);row.classList.toggle('selected',checkbox.checked);updateSelection();});
+    checkbox.addEventListener('change',event=>{
+      const visible=visibleItems();const index=visible.findIndex(entry=>entry.name===item.name);
+      if(event.shiftKey&&lastSelectedIndex>=0&&index>=0){
+        const start=Math.min(lastSelectedIndex,index),end=Math.max(lastSelectedIndex,index);
+        for(let i=start;i<=end;i++){const rangePath=joinPath(currentPath(),visible[i].name);if(checkbox.checked)state.selected.add(rangePath);else state.selected.delete(rangePath);}
+      }else if(checkbox.checked)state.selected.add(path);else state.selected.delete(path);
+      lastSelectedIndex=index;renderList();
+    });
     const kind=fileKind(item.name,item.dir);
     const icon=document.createElement('div');icon.className='file-icon kind-'+kind.kind;icon.textContent=kind.label;
     const main=document.createElement('div');main.className='file-main';
@@ -603,6 +619,8 @@ function renderList(){
       menuButton(menu,'Открыть на телефоне',()=>preview(path));
       menuButton(menu,'Скачать файл',()=>download(path));
     }
+    menuButton(menu,'Копировать путь',()=>copyPath(path));
+    menuButton(menu,'Информация',()=>showFileInfo(item,path));
     menuButton(menu,'Переименовать',()=>renameItem(path));
     menuButton(menu,'Удалить',()=>deleteItem(path),true);
     details.append(summary,menu);
@@ -672,6 +690,17 @@ function goUp(){
   state.paths[state.volume]=parent;state.selected.clear();saveUiPrefs();refresh();
 }
 function download(path){window.location.href='/download?vol='+encodeURIComponent(state.volume)+'&p='+encodeURIComponent(path);}
+async function copyPath(path){
+  const value=state.volume+':'+path;
+  try{if(navigator.clipboard&&window.isSecureContext)await navigator.clipboard.writeText(value);else{
+    const field=document.createElement('textarea');field.value=value;field.style.position='fixed';field.style.opacity='0';document.body.appendChild(field);field.select();
+    const copied=document.execCommand('copy');field.remove();if(!copied)throw new Error('Буфер обмена недоступен');
+  }notify('Путь скопирован: '+value);}catch(_){notify('Не удалось скопировать путь');}
+}
+function showFileInfo(item,path){
+  const kind=fileKind(item.name,item.dir);
+  notify((item.dir?'Папка':'Файл')+' · '+kind.label+' · '+(item.dir?'—':formatBytes(item.size))+' · '+state.volume+':'+path);
+}
 function preview(path){
   $('previewTitle').textContent=basename(path);
   $('previewDownload').onclick=()=>download(path);
@@ -809,8 +838,12 @@ $('folderBtn').addEventListener('click',folder);
 $('uploadBtn').addEventListener('click',()=>$('fileInput').click());
 $('fileInput').addEventListener('change',event=>uploadFiles(event.target.files));
 $('search').addEventListener('input',()=>{
+  $('clearSearchBtn').disabled=!$('search').value;
   clearTimeout(searchTimer);
   searchTimer=setTimeout(refresh,260);
+});
+$('clearSearchBtn').addEventListener('click',()=>{
+  $('search').value='';$('clearSearchBtn').disabled=true;clearTimeout(searchTimer);refresh();$('search').focus();
 });
 $('sdTab').classList.toggle('active',state.volume==='sd');
 $('flashTab').classList.toggle('active',state.volume==='flash');
@@ -844,7 +877,10 @@ $('preview').addEventListener('click',event=>{if(event.target===$('preview'))clo
 document.addEventListener('keydown',event=>{
   const tag=(document.activeElement&&document.activeElement.tagName)||'';
   const editing=['INPUT','TEXTAREA','SELECT'].includes(tag)||document.activeElement?.isContentEditable;
-  if(event.key==='Escape'){closePreview();return;}
+  if(event.key==='Escape'){
+    closePreview();document.querySelectorAll('details.actions[open]').forEach(node=>node.open=false);return;
+  }
+  if(event.key==='F5'){event.preventDefault();refresh();notify('Список обновлён');return;}
   if(event.key==='/'&&!event.ctrlKey&&!event.metaKey&&!editing){
     event.preventDefault();$('search').focus();return;
   }
