@@ -54,6 +54,7 @@ const char INDEX_HTML[] PROGMEM = R"HTML(
   --bg:#0b1220;--panel:#111c2d;--panel2:#15243a;--line:#263851;
   --text:#edf4ff;--muted:#91a5bf;--accent:#5de0c2;--blue:#8eb8ff;
   --danger:#ff7885;--ok:#65dba5;--shadow:0 18px 48px #02071166;
+  --surface:#0f1a2a;--surface-hi:#1a2b42;--glow:#5de0c233;
 }
 *{box-sizing:border-box}
 html{min-width:320px;background:var(--bg)}
@@ -93,6 +94,12 @@ h1{font-size:clamp(23px,4vw,31px);line-height:1.12;letter-spacing:-.035em;margin
 .badge.off{color:#ffb5bd;background:#ff78851a;border-color:#ff788533}
 .storage-space{margin-top:8px;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
 .storage-space b{color:var(--text);font-weight:650}
+.storage-meter{height:6px;margin-top:12px;overflow:hidden;border-radius:20px;background:#27384e}
+.storage-meter span{display:block;width:0;height:100%;border-radius:20px;background:linear-gradient(90deg,#4bcbb0,#91e8d6);transition:width .35s ease}
+.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin:12px 0 16px}
+.metric{min-width:0;padding:11px 13px;border:1px solid var(--line);border-radius:14px;background:#101a2acc}
+.metric span{display:block;color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:.08em}
+.metric b{display:block;margin-top:3px;color:var(--text);font-size:19px;font-weight:800;font-variant-numeric:tabular-nums}
 .toolbar{border:1px solid var(--line);background:#101a2aeb;border-radius:18px;padding:13px;
   box-shadow:var(--shadow)}
 .vol-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px}
@@ -103,6 +110,10 @@ h1{font-size:clamp(23px,4vw,31px);line-height:1.12;letter-spacing:-.035em;margin
 .search-wrap{flex:1 1 190px;min-width:130px}
 .search{width:100%;min-width:0;border:1px solid var(--line);background:#0b1422;color:var(--text);
   border-radius:11px;padding:10px 12px}
+.secondary-row{margin-top:9px;padding-top:10px;border-top:1px solid #26385199}
+.control-label{display:flex;align-items:center;gap:7px;color:var(--muted);font-size:11px}
+.control-label select{max-width:145px;border:1px solid var(--line);border-radius:10px;padding:8px 9px;background:#0b1422;color:var(--text);font:inherit}
+.view-toggle{margin-left:auto}
 .btn{border:1px solid var(--line);background:#1a2a40;border-radius:11px;padding:10px 12px;
   font-weight:650;font-size:13px;transition:transform .12s,border-color .12s,background .12s}
 .btn:active{transform:scale(.97)}
@@ -113,14 +124,39 @@ h1{font-size:clamp(23px,4vw,31px);line-height:1.12;letter-spacing:-.035em;margin
 .pathbar{display:flex;align-items:center;gap:9px;min-width:0;margin:16px 2px 10px}
 .up{width:37px;height:37px;flex:0 0 37px;border:1px solid var(--line);background:var(--panel);
   border-radius:11px;font-size:18px}
-.path-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#b5c9e2;
-  font-size:13px}
+.breadcrumbs{display:flex;align-items:center;gap:5px;min-width:0;overflow-x:auto;scrollbar-width:none;color:#b5c9e2;font-size:12px}
+.breadcrumbs::-webkit-scrollbar{display:none}
+.crumb{flex:0 0 auto;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border:1px solid transparent;border-radius:8px;padding:6px 8px;background:transparent;color:#a9bfd8}
+.crumb.current{color:var(--text);background:#182940;border-color:#2a405a;font-weight:700}
+.crumb-sep{flex:0 0 auto;color:#526984}
 .selection-line{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:9px 2px;
   min-height:23px;color:var(--muted);font-size:12px}
 .selection-actions{display:flex;gap:6px;flex-wrap:wrap}
 .selection-actions .btn{padding:7px 9px;font-size:11px}
 .file-panel{border:1px solid var(--line);background:#101a2a;border-radius:17px;overflow:visible;
   box-shadow:var(--shadow)}
+.file-panel.grid-mode .file-head{display:none}
+.file-list{min-width:0}
+.file-list.grid-view{display:grid;grid-template-columns:repeat(auto-fill,minmax(205px,1fr));gap:10px;padding:10px}
+.grid-view .file-row{grid-template-columns:26px minmax(0,1fr) 34px;grid-template-areas:"check main menu" "icon main menu";gap:5px 9px;min-height:84px;border:1px solid #2a3e57;border-radius:13px;background:linear-gradient(145deg,#15243a,#111d2d);padding:11px}
+.grid-view .file-row:last-child{border-bottom:1px solid #2a3e57}
+.grid-view .check{grid-area:check;align-self:center}
+.grid-view .file-icon{grid-area:icon;width:26px;height:26px;border-radius:8px;font-size:9px}
+.grid-view .file-main{grid-area:main;align-self:center}
+.grid-view .actions{grid-area:menu;align-self:center}
+.file-icon.kind-folder{background:#3a3425;color:#f1ce83}
+.file-icon.kind-image{background:#243a55;color:#a9d8ff}
+.file-icon.kind-video{background:#3b2d50;color:#d9b8ff}
+.file-icon.kind-audio{background:#3b2f3c;color:#ffc3df}
+.file-icon.kind-code{background:#21403e;color:#a4f0dc}
+.file-icon.kind-archive{background:#453927;color:#f3d19c}
+.file-icon.kind-document{background:#263b57;color:#a9cbff}
+.file-icon.kind-other{background:#20334c;color:#b5d1f6}
+.file-meta{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.file-tag{display:inline-flex;align-items:center;padding:2px 6px;border:1px solid #344a64;border-radius:6px;color:#90a9c5;font-size:9px;letter-spacing:.05em}
+.pagination{display:flex;align-items:center;justify-content:center;gap:12px;padding:12px;color:var(--muted);font-size:11px}
+.pagination[hidden]{display:none}
+.pagination .btn{min-width:160px}
 .file-head{display:grid;grid-template-columns:26px 26px minmax(0,1fr) 38px;gap:10px;
   align-items:center;padding:11px 14px;color:#8096b1;font-size:10px;text-transform:uppercase;
   letter-spacing:.12em;border-bottom:1px solid var(--line)}
@@ -168,6 +204,18 @@ h1{font-size:clamp(23px,4vw,31px);line-height:1.12;letter-spacing:-.035em;margin
   transition:.2s ease;font-size:13px;text-align:center;overflow-wrap:anywhere}
 .toast.show{opacity:1;transform:translate(-50%,0)}
 @media(max-width:600px){
+  .metrics{grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+  .metric{padding:9px}.metric span{font-size:9px}.metric b{font-size:16px}
+  .secondary-row{align-items:stretch}
+  .control-label{flex:1 1 30%;flex-direction:column;align-items:flex-start}
+  .control-label select{width:100%;max-width:none}
+  .view-toggle{flex:1 1 100%;margin-left:0}
+  .file-list.grid-view{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;padding:8px}
+  .grid-view .file-row{grid-template-columns:22px minmax(0,1fr) 28px;padding:9px;gap:5px}
+  .grid-view .actions summary{width:28px;height:30px}
+  .crumb{max-width:130px;padding:6px 7px}
+}
+@media(max-width:600px){
   main{padding:17px 12px 32px}
   .top-inner{padding:11px 13px}
   .intro{align-items:center}
@@ -214,11 +262,19 @@ h1{font-size:clamp(23px,4vw,31px);line-height:1.12;letter-spacing:-.035em;margin
     <button class="storage active" id="sdCard" data-volume="sd" type="button">
       <div class="storage-head"><span class="storage-name">▤ microSD</span><span class="badge off" id="sdBadge">Проверка</span></div>
       <div class="storage-space" id="sdSpace">Получение данных…</div>
+      <div class="storage-meter"><span id="sdMeter"></span></div>
     </button>
     <button class="storage" id="flashCard" data-volume="flash" type="button">
       <div class="storage-head"><span class="storage-name">▣ Внутренняя память</span><span class="badge off" id="flashBadge">Проверка</span></div>
       <div class="storage-space" id="flashSpace">Получение данных…</div>
+      <div class="storage-meter"><span id="flashMeter"></span></div>
     </button>
+  </section>
+  <section class="metrics" aria-label="Статистика файлов">
+    <div class="metric"><span>Показано</span><b id="metricItems">0</b></div>
+    <div class="metric"><span>Файлы</span><b id="metricFiles">0</b></div>
+    <div class="metric"><span>Папки</span><b id="metricFolders">0</b></div>
+    <div class="metric"><span>Выбрано</span><b id="metricSelected">0</b></div>
   </section>
 
   <section class="toolbar">
@@ -232,11 +288,16 @@ h1{font-size:clamp(23px,4vw,31px);line-height:1.12;letter-spacing:-.035em;margin
       <button class="btn subtle" id="folderBtn" type="button">＋ Папка</button>
       <button class="btn subtle" id="selectBtn" type="button">Выбрать всё</button>
     </div>
+    <div class="tool-row secondary-row">
+      <label class="control-label"><span>Показывать</span><select id="filterSelect"><option value="all">Всё</option><option value="files">Только файлы</option><option value="folders">Только папки</option></select></label>
+      <label class="control-label"><span>Сортировка</span><select id="sortSelect"><option value="name">По имени</option><option value="size">По размеру</option><option value="type">По типу</option></select></label>
+      <button class="btn subtle view-toggle" id="viewBtn" type="button" aria-pressed="false">▦ Карточки</button>
+    </div>
   </section>
 
   <div class="pathbar">
     <button class="up" id="upBtn" type="button" aria-label="На уровень выше">↑</button>
-    <div class="path-text" id="pathText">/</div>
+    <div class="breadcrumbs" id="breadcrumbs" aria-label="Путь к папке"></div>
   </div>
   <div class="selection-line">
     <span id="itemCount">Загрузка списка…</span>
@@ -250,8 +311,12 @@ h1{font-size:clamp(23px,4vw,31px);line-height:1.12;letter-spacing:-.035em;margin
 
   <section class="file-panel">
     <div class="file-head"><span></span><span></span><span>Имя / размер</span><span></span></div>
-    <div id="fileList"><div class="empty">Подключение к устройству…</div></div>
+    <div id="fileList" class="file-list"><div class="empty">Подключение к устройству…</div></div>
   </section>
+  <div class="pagination" id="pagination" hidden>
+    <button class="btn subtle" id="loadMoreBtn" type="button">Загрузить ещё</button>
+    <span id="pageInfo"></span>
+  </div>
 
   <input id="fileInput" type="file" multiple hidden>
   <div class="drop" id="dropZone">Перетащите файлы сюда или используйте кнопку «Загрузить».<div id="uploadStatus"></div><div class="progress"><span id="progressBar"></span></div></div>
@@ -268,8 +333,10 @@ h1{font-size:clamp(23px,4vw,31px);line-height:1.12;letter-spacing:-.035em;margin
 (function(){
 'use strict';
 const $ = id => document.getElementById(id);
-const state = {volume:'sd',paths:{sd:'/',flash:'/'},items:[],selected:new Set(),info:null};
+const state = {volume:'sd',paths:{sd:'/',flash:'/'},items:[],selected:new Set(),info:null,
+  nextOffset:0,hasMore:false,loadingMore:false,uploading:false,view:'list',filter:'all',sort:'name'};
 let toastTimer = 0;
+let refreshSerial = 0;
 function notify(message){
   $('toast').textContent = message;
   $('toast').classList.add('show');
@@ -307,12 +374,37 @@ function showStats(volume, data){
   const prefix=volume==='sd'?'sd':'flash';
   const badge=$(prefix+'Badge');
   const space=$(prefix+'Space');
+  const meter=$(prefix+'Meter');
   const card=$(volume==='sd'?'sdCard':'flashCard');
   const ready=!!(data&&data.ready);
+  const used=ready&&Number(data.total)>0?Math.min(100,Math.max(0,Number(data.used)/Number(data.total)*100)):0;
   badge.textContent=ready?'Доступно':'Нет доступа';
   badge.classList.toggle('off',!ready);
-  space.textContent=ready?('Свободно '+formatBytes(data.free)+' · Всего '+formatBytes(data.total)):'Нет ФС · нажмите, чтобы создать';
+  space.textContent=ready?('Занято '+formatBytes(data.used)+' / '+formatBytes(data.total)+' · Свободно '+formatBytes(data.free)):'Нет файловой системы';
+  meter.style.width=used.toFixed(1)+'%';
   card.classList.toggle('active',state.volume===volume);
+}
+function updateMetrics(visible){
+  const items=visible||state.items;
+  $('metricItems').textContent=String(items.length)+(state.hasMore?'+':'');
+  $('metricFiles').textContent=String(items.filter(item=>!item.dir).length);
+  $('metricFolders').textContent=String(items.filter(item=>item.dir).length);
+  $('metricSelected').textContent=String(state.selected.size);
+}
+function renderBreadcrumbs(){
+  const root=$('breadcrumbs');root.replaceChildren();
+  const parts=currentPath().split('/').filter(Boolean);
+  const add=(label,path,index)=>{
+    if(index) {const sep=document.createElement('span');sep.className='crumb-sep';sep.textContent='›';root.appendChild(sep);}
+    const button=document.createElement('button');button.type='button';
+    button.className='crumb'+(index===parts.length?' current':'');
+    button.textContent=label;button.title=path;
+    button.addEventListener('click',()=>{state.paths[state.volume]=path;state.selected.clear();refresh();});
+    root.appendChild(button);
+  };
+  add('Хранилище','/',0);
+  let path='';
+  parts.forEach((part,i)=>{path+='/'+part;add(part,path,i+1);});
 }
 function renderStats(data){
   state.info=data;
@@ -321,6 +413,7 @@ function renderStats(data){
 }
 function setVolume(volume){
   if(volume!=='sd'&&volume!=='flash') return;
+  if(state.uploading){notify('Дождитесь завершения загрузки файлов');return;}
   state.volume=volume;
   state.selected.clear();
   $('sdTab').classList.toggle('active',volume==='sd');
@@ -339,7 +432,8 @@ function openFlashStorage(){
 }
 function updateSelection(){
   const count=state.selected.size;
-  $('itemCount').textContent=count?('Выбрано: '+count):('Элементов: '+state.items.length);
+  $('itemCount').textContent=count?('Выбрано: '+count):('Элементов: '+state.items.length+(state.hasMore?'+':''));
+  $('metricSelected').textContent=String(count);
   $('zipBtn').disabled=count===0;
   $('copyBtn').disabled=count===0;
   $('moveBtn').disabled=count===0;
@@ -353,12 +447,41 @@ function menuButton(menu,label,handler,danger){
   button.addEventListener('click',()=>{menu.parentElement.open=false;handler();});
   menu.appendChild(button);
 }
+function fileKind(name,isDir){
+  if(isDir)return {label:'DIR',kind:'folder'};
+  const ext=(name.split('.').pop()||'').toLowerCase();
+  if(['jpg','jpeg','png','gif','webp','bmp','svg','heic'].includes(ext))return {label:'IMG',kind:'image'};
+  if(['mp4','mkv','mov','avi','webm'].includes(ext))return {label:'VID',kind:'video'};
+  if(['mp3','wav','ogg','m4a','flac'].includes(ext))return {label:'AUD',kind:'audio'};
+  if(['zip','7z','rar','tar','gz'].includes(ext))return {label:'ZIP',kind:'archive'};
+  if(['pdf','doc','docx','xls','xlsx','ppt','pptx','txt','md','csv','rtf'].includes(ext))return {label:'DOC',kind:'document'};
+  if(['js','ts','cpp','c','h','py','html','css','json','xml','yaml','yml','ino'].includes(ext))return {label:'CODE',kind:'code'};
+  return {label:ext?ext.slice(0,4).toUpperCase():'FILE',kind:'other'};
+}
+function visibleItems(){
+  const query=$('search').value.trim().toLocaleLowerCase();
+  const filter=$('filterSelect').value;
+  const items=state.items.filter(item=>
+    item.name.toLocaleLowerCase().includes(query)&&
+    (filter==='all'||(filter==='files'&&!item.dir)||(filter==='folders'&&item.dir)));
+  const sort=$('sortSelect').value;
+  items.sort((a,b)=>{
+    if(a.dir!==b.dir)return a.dir?-1:1;
+    let value=0;
+    if(sort==='size')value=(Number(a.size)||0)-(Number(b.size)||0);
+    else if(sort==='type')value=fileKind(a.name,false).label.localeCompare(fileKind(b.name,false).label,'ru')||a.name.localeCompare(b.name,'ru');
+    else value=a.name.localeCompare(b.name,'ru');
+    return value;
+  });
+  return items;
+}
 function renderList(){
   const root=$('fileList');
   root.replaceChildren();
-  const query=$('search').value.trim().toLocaleLowerCase();
-  const items=state.items.filter(item=>item.name.toLocaleLowerCase().includes(query));
-  items.sort((a,b)=>(Number(b.dir)-Number(a.dir))||a.name.localeCompare(b.name,'ru'));
+  root.classList.toggle('grid-view',state.view==='grid');
+  root.parentElement.classList.toggle('grid-mode',state.view==='grid');
+  const items=visibleItems();
+  updateMetrics(items);
   if(!items.length){
     const empty=document.createElement('div');empty.className='empty';
     empty.textContent=query?'Ничего не найдено':'Эта папка пока пуста';
@@ -370,11 +493,15 @@ function renderList(){
     const checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.className='check';
     checkbox.checked=state.selected.has(path);checkbox.setAttribute('aria-label','Выбрать '+item.name);
     checkbox.addEventListener('change',()=>{if(checkbox.checked)state.selected.add(path);else state.selected.delete(path);updateSelection();});
-    const icon=document.createElement('div');icon.className='file-icon'+(item.dir?' dir':'');icon.textContent=item.dir?'▰':'▤';
+    const kind=fileKind(item.name,item.dir);
+    const icon=document.createElement('div');icon.className='file-icon kind-'+kind.kind;icon.textContent=kind.label;
     const main=document.createElement('div');main.className='file-main';
     const name=document.createElement('button');name.type='button';name.className='file-name';name.textContent=item.name;name.title=item.name;
     name.addEventListener('click',()=>item.dir?openFolder(path):preview(path));
-    const meta=document.createElement('div');meta.className='file-meta';meta.textContent=item.dir?'Папка':formatBytes(item.size);
+    const meta=document.createElement('div');meta.className='file-meta';
+    const size=document.createElement('span');size.textContent=item.dir?'Папка':formatBytes(item.size);
+    const tag=document.createElement('span');tag.className='file-tag';tag.textContent=kind.label;
+    meta.append(size,tag);
     main.append(name,meta);
     const details=document.createElement('details');details.className='actions';
     const summary=document.createElement('summary');summary.textContent='⋯';summary.setAttribute('aria-label','Действия для '+item.name);
@@ -390,24 +517,50 @@ function renderList(){
     row.append(checkbox,icon,main,details);root.appendChild(row);
   }
   updateSelection();
+  $('pagination').hidden=!state.hasMore;
+  $('pageInfo').textContent=state.items.length+(state.hasMore?'+':'')+' элементов';
 }
 async function refresh(){
-  $('pathText').textContent=currentPath();
+  const ticket=++refreshSerial;
+  const volume=state.volume,path=currentPath();
+  state.loadingMore=false;state.items=[];state.nextOffset=0;state.hasMore=false;
+  renderBreadcrumbs();
   $('fileList').innerHTML='<div class="empty">Загрузка списка…</div>';
+  $('pagination').hidden=true;
   try{
     const info=await request('/api/info');
+    if(ticket!==refreshSerial)return;
     renderStats(info);
-    const data=await request('/api/list?vol='+encodeURIComponent(state.volume)+'&p='+encodeURIComponent(currentPath()));
+    const data=await request('/api/list?vol='+encodeURIComponent(volume)+'&p='+encodeURIComponent(path)+'&offset=0');
+    if(ticket!==refreshSerial||volume!==state.volume||path!==currentPath())return;
     state.items=data.items||[];
-    state.selected=new Set(Array.from(state.selected).filter(path=>path.startsWith(currentPath()==='/'?'/':currentPath()+'/')));
-    renderList();
-    $('pathText').textContent=currentPath();
-    if(data.truncated) $('itemCount').textContent='Показаны первые '+state.items.length+' элементов';
-    if(state.info && !state.info[state.volume].ready) notify('Выбранное хранилище недоступно');
+    state.nextOffset=Number(data.nextOffset)||state.items.length;
+    state.hasMore=!!data.hasMore;
+    state.selected=new Set(Array.from(state.selected).filter(selected=>selected.startsWith(path==='/'?'/':path+'/')));
+    renderList();renderBreadcrumbs();
+    if(state.info&&!state.info[state.volume].ready)notify('Выбранное хранилище недоступно');
   }catch(error){
+    if(ticket!==refreshSerial)return;
     $('fileList').innerHTML='<div class="empty">Не удалось загрузить список: '+escapeText(error.message)+'</div>';
     $('itemCount').textContent='Нет данных';
     notify(error.message);
+  }
+}
+async function loadMore(){
+  if(!state.hasMore||state.loadingMore)return;
+  state.loadingMore=true;
+  const ticket=refreshSerial,volume=state.volume,path=currentPath(),offset=state.nextOffset;
+  $('loadMoreBtn').disabled=true;$('loadMoreBtn').textContent='Загрузка…';
+  try{
+    const data=await request('/api/list?vol='+encodeURIComponent(volume)+'&p='+encodeURIComponent(path)+'&offset='+offset);
+    if(ticket!==refreshSerial||volume!==state.volume||path!==currentPath())return;
+    state.items=state.items.concat(data.items||[]);
+    state.nextOffset=Number(data.nextOffset)||state.items.length;
+    state.hasMore=!!data.hasMore;
+    renderList();
+  }catch(error){notify(error.message);}
+  finally{
+    if(ticket===refreshSerial){state.loadingMore=false;$('loadMoreBtn').disabled=false;$('loadMoreBtn').textContent='Загрузить ещё';}
   }
 }
 function escapeText(value){
@@ -489,38 +642,54 @@ async function transferSelected(mode){
   }catch(error){notify(error.message);refresh();}
 }
 function selectAll(){
-  const visible=state.items.filter(item=>item.name.toLocaleLowerCase().includes($('search').value.trim().toLocaleLowerCase()));
+  const visible=visibleItems();
   const allSelected=visible.length&&visible.every(item=>state.selected.has(joinPath(currentPath(),item.name)));
   for(const item of visible){const path=joinPath(currentPath(),item.name);if(allSelected)state.selected.delete(path);else state.selected.add(path);}
   renderList();
 }
 function uploadFiles(files){
   const list=Array.from(files||[]);
-  if(!list.length)return;
+  if(!list.length||state.uploading)return;
+  const volume=state.volume,directory=currentPath();
+  state.uploading=true;$('uploadBtn').disabled=true;
   (async()=>{
+    let succeeded=0;const failures=[];
     for(let i=0;i<list.length;i++){
-      const file=list[i];$('uploadStatus').textContent='Загрузка '+(i+1)+'/'+list.length+': '+file.name;
+      const file=list[i];
+      $('uploadStatus').textContent='Файл '+(i+1)+' из '+list.length+' · '+file.name;
+      $('progressBar').style.width=Math.round(i/list.length*100)+'%';
       try{
         await new Promise((resolve,reject)=>{
           const form=new FormData();form.append('file',file,file.name);
           const xhr=new XMLHttpRequest();
-          xhr.open('POST','/upload?vol='+encodeURIComponent(state.volume)+'&dir='+encodeURIComponent(currentPath()));
+          xhr.open('POST','/upload?vol='+encodeURIComponent(volume)+'&dir='+encodeURIComponent(directory));
+          xhr.timeout=120000;
           xhr.upload.onprogress=event=>{
-            if(event.lengthComputable)$('progressBar').style.width=Math.round(event.loaded/event.total*100)+'%';
+            if(event.lengthComputable){
+              const totalProgress=(i+event.loaded/event.total)/list.length*100;
+              $('progressBar').style.width=Math.round(totalProgress)+'%';
+              $('uploadStatus').textContent='Файл '+(i+1)+' из '+list.length+' · '+Math.round(event.loaded/event.total*100)+'%';
+            }
           };
           xhr.onload=()=>{
-            let data={};
-            try{data=JSON.parse(xhr.responseText);}catch(_){}
+            let data={};try{data=JSON.parse(xhr.responseText);}catch(_){}
             if(xhr.status>=200&&xhr.status<300&&data.ok!==false)resolve();
-            else reject(new Error(data.error||('Ошибка загрузки: HTTP '+xhr.status)));
+            else reject(new Error(data.error||('HTTP '+xhr.status)));
           };
-          xhr.onerror=()=>reject(new Error('Связь с устройством прервана'));
+          xhr.onerror=()=>reject(new Error('Нет связи с устройством'));
+          xhr.ontimeout=()=>reject(new Error('Истекло время ожидания загрузки'));
           xhr.send(form);
         });
-      }catch(error){notify(error.message);break;}
+        succeeded++;
+      }catch(error){failures.push(file.name+': '+error.message);}
     }
-    $('fileInput').value='';$('progressBar').style.width='0';$('uploadStatus').textContent='';
+    state.uploading=false;$('uploadBtn').disabled=false;
+    $('fileInput').value='';$('progressBar').style.width='0';
+    $('uploadStatus').textContent=failures.length?('Успешно: '+succeeded+' · Ошибок: '+failures.length):'Загрузка завершена';
     refresh();
+    if(failures.length)notify('Загружено '+succeeded+' из '+list.length+'. Ошибки: '+failures.slice(0,2).join(' | '));
+    else notify('Успешно загружено файлов: '+succeeded);
+    setTimeout(()=>$('uploadStatus').textContent='',4500);
   })();
 }
 $('refreshBtn').addEventListener('click',refresh);
@@ -533,6 +702,15 @@ $('folderBtn').addEventListener('click',folder);
 $('uploadBtn').addEventListener('click',()=>$('fileInput').click());
 $('fileInput').addEventListener('change',event=>uploadFiles(event.target.files));
 $('search').addEventListener('input',renderList);
+$('filterSelect').addEventListener('change',renderList);
+$('sortSelect').addEventListener('change',renderList);
+$('viewBtn').addEventListener('click',()=>{
+  state.view=state.view==='list'?'grid':'list';
+  $('viewBtn').textContent=state.view==='grid'?'☰ Список':'▦ Карточки';
+  $('viewBtn').setAttribute('aria-pressed',String(state.view==='grid'));
+  renderList();
+});
+$('loadMoreBtn').addEventListener('click',loadMore);
 $('selectBtn').addEventListener('click',selectAll);
 $('deleteBtn').addEventListener('click',deleteSelected);
 $('zipBtn').addEventListener('click',downloadZipSelected);
@@ -707,11 +885,16 @@ void handleList() {
   response.reserve(9000);
   response = "{\"ok\":true,\"items\":[";
   bool first = true;
+  const uint32_t requestedOffset = static_cast<uint32_t>(max(0L, server.arg("offset").toInt()));
+  uint32_t skipped = 0;
   uint16_t count = 0;
   bool truncated = false;
 
   File entry = directory.openNextFile();
   while (entry) {
+    if (skipped < requestedOffset) {
+      ++skipped;entry.close();entry=directory.openNextFile();yield();continue;
+    }
     if (count >= MAX_LIST_ITEMS) {
       truncated = true;
       entry.close();
@@ -733,7 +916,10 @@ void handleList() {
   directory.close();
 
   response += "],\"truncated\":";
-  response += truncated ? "true}" : "false}";
+  response += truncated ? "true" : "false";
+  response += ",\"hasMore\":";
+  response += truncated ? "true" : "false";
+  response += ",\"nextOffset\":" + String(requestedOffset + count) + "}";
   server.send(200, "application/json; charset=utf-8", response);
 }
 
