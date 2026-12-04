@@ -456,9 +456,9 @@ function menuButton(menu,label,handler,danger){
 function fileKind(name,isDir){
   if(isDir)return {label:'DIR',kind:'folder'};
   const ext=(name.split('.').pop()||'').toLowerCase();
-  if(['jpg','jpeg','png','gif','webp','bmp','svg','heic'].includes(ext))return {label:'IMG',kind:'image'};
-  if(['mp4','mkv','mov','avi','webm'].includes(ext))return {label:'VID',kind:'video'};
-  if(['mp3','wav','ogg','m4a','flac'].includes(ext))return {label:'AUD',kind:'audio'};
+  if(['jpg','jpeg','png','gif','webp','bmp','svg','heic','ico'].includes(ext))return {label:'IMG',kind:'image'};
+  if(['mp4','mkv','mov','avi','webm','wmv','3gp'].includes(ext))return {label:'VID',kind:'video'};
+  if(['mp3','wav','ogg','m4a','flac','aac','aiff'].includes(ext))return {label:'AUD',kind:'audio'};
   if(['zip','7z','rar','tar','gz'].includes(ext))return {label:'ZIP',kind:'archive'};
   if(['pdf','doc','docx','xls','xlsx','ppt','pptx','txt','md','csv','rtf'].includes(ext))return {label:'DOC',kind:'document'};
   if(['js','ts','cpp','c','h','py','html','css','json','xml','yaml','yml','ino'].includes(ext))return {label:'CODE',kind:'code'};
@@ -997,8 +997,15 @@ String contentTypeForPath(const String &path) {
   if(lower.endsWith(".jpg")||lower.endsWith(".jpeg"))return "image/jpeg";
   if(lower.endsWith(".png"))return "image/png";if(lower.endsWith(".gif"))return "image/gif";
   if(lower.endsWith(".webp"))return "image/webp";if(lower.endsWith(".svg"))return "image/svg+xml";
-  if(lower.endsWith(".pdf"))return "application/pdf";if(lower.endsWith(".mp4"))return "video/mp4";
-  if(lower.endsWith(".mp3"))return "audio/mpeg";return "application/octet-stream";
+  if(lower.endsWith(".bmp"))return "image/bmp";if(lower.endsWith(".ico"))return "image/x-icon";
+  if(lower.endsWith(".pdf"))return "application/pdf";
+  if(lower.endsWith(".mp4"))return "video/mp4";if(lower.endsWith(".webm"))return "video/webm";
+  if(lower.endsWith(".mov"))return "video/quicktime";if(lower.endsWith(".avi"))return "video/x-msvideo";
+  if(lower.endsWith(".mkv"))return "video/x-matroska";
+  if(lower.endsWith(".mp3"))return "audio/mpeg";if(lower.endsWith(".wav"))return "audio/wav";
+  if(lower.endsWith(".ogg"))return "audio/ogg";if(lower.endsWith(".m4a"))return "audio/mp4";
+  if(lower.endsWith(".flac"))return "audio/flac";if(lower.endsWith(".aac"))return "audio/aac";
+  return "application/octet-stream";
 }
 void handleView() {
   FS *fs=volumeFS(server.arg("vol"));
