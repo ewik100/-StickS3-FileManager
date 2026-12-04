@@ -791,10 +791,12 @@ $('sdCard').classList.toggle('active',state.volume==='sd');
 $('flashCard').classList.toggle('active',state.volume==='flash');
 $('filterSelect').value=state.filter;
 $('sortSelect').value=state.sort;
-$('viewBtn').textContent=state.view==='grid'?'☰ Список':'▦ Карточки';\n$('sortDirectionBtn').textContent=state.sortDesc?'↓ Я–А':'↑ А–Я';
+$('viewBtn').textContent=state.view==='grid'?'☰ Список':'▦ Карточки';
+$('sortDirectionBtn').textContent=state.sortDesc?'↓ Я–А':'↑ А–Я';
 $('viewBtn').setAttribute('aria-pressed',String(state.view==='grid'));
 $('filterSelect').addEventListener('change',()=>{state.filter=$('filterSelect').value;saveUiPrefs();renderList();});
-$('sortSelect').addEventListener('change',()=>{state.sort=$('sortSelect').value;saveUiPrefs();renderList();});\n$('sortDirectionBtn').addEventListener('click',()=>{state.sortDesc=!state.sortDesc;$('sortDirectionBtn').textContent=state.sortDesc?'↓ Я–А':'↑ А–Я';saveUiPrefs();renderList();});
+$('sortSelect').addEventListener('change',()=>{state.sort=$('sortSelect').value;saveUiPrefs();renderList();});
+$('sortDirectionBtn').addEventListener('click',()=>{state.sortDesc=!state.sortDesc;$('sortDirectionBtn').textContent=state.sortDesc?'↓ Я–А':'↑ А–Я';saveUiPrefs();renderList();});
 $('viewBtn').addEventListener('click',()=>{
   state.view=state.view==='list'?'grid':'list';
   $('viewBtn').textContent=state.view==='grid'?'☰ Список':'▦ Карточки';
