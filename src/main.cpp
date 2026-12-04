@@ -1333,62 +1333,107 @@ void handleUploadDone() {
 
 void drawDeviceScreen() {
   M5.Display.setRotation(1);
-  M5.Display.setBrightness(170);
-  M5.Display.setTextSize(1);
+  M5.Display.setBrightness(180);
   M5.Display.setTextWrap(false);
+
   const int width = M5.Display.width();
   const int height = M5.Display.height();
 
   const uint16_t background = 0x0861;
   const uint16_t panel = 0x10A3;
+  const uint16_t panel2 = 0x1946;
   const uint16_t accent = 0x5F5B;
   const uint16_t foreground = 0xFFFF;
   const uint16_t muted = 0xBDF7;
   const uint16_t good = 0x5F6D;
   const uint16_t bad = 0xF986;
+  const uint16_t track = 0x294A;
+
+  const bool sdReady = sdAvailable();
+  const bool flashReady = flashMounted;
+  const uint64_t sdTotal = sdReady ? SD.totalBytes() : 0;
+  const uint64_t sdUsed = sdReady ? SD.usedBytes() : 0;
+  const uint64_t flashTotal = flashReady ? LittleFS.totalBytes() : 0;
+  const uint64_t flashUsed = flashReady ? LittleFS.usedBytes() : 0;
+  int sdPercent = sdTotal ? static_cast<int>(sdUsed * 100ULL / sdTotal) : 0;
+  int flashPercent = flashTotal ? static_cast<int>(flashUsed * 100ULL / flashTotal) : 0;
+  if (sdPercent > 100) sdPercent = 100;
+  if (flashPercent > 100) flashPercent = 100;
 
   M5.Display.fillScreen(background);
-  M5.Display.fillRoundRect(5, 5, width - 10, height - 10, 8, panel);
+  M5.Display.fillRoundRect(4, 4, width - 8, height - 8, 10, panel);
+
+  // Clear large title and compact device identifier.
+  M5.Display.setTextSize(2);
   M5.Display.setTextColor(accent, panel);
-  M5.Display.setCursor(12, 10);
+  M5.Display.setCursor(12, 8);
+  M5.Display.print("FILE HUB");
+  M5.Display.setTextSize(1);
+  M5.Display.setTextColor(muted, panel);
+  M5.Display.setCursor(width - 61, 15);
   M5.Display.print("STICK S3");
-  M5.Display.setTextColor(foreground, panel);
-  M5.Display.setCursor(86, 10);
-  M5.Display.print("FILE MANAGER");
-  M5.Display.drawFastHLine(12, 26, width - 24, 0x3A58);
+  M5.Display.drawFastHLine(12, 29, width - 24, 0x3A58);
 
   M5.Display.setTextColor(muted, panel);
-  M5.Display.setCursor(12, 34);
+  M5.Display.setCursor(12, 36);
   M5.Display.print("WI-FI");
   M5.Display.setTextColor(foreground, panel);
-  M5.Display.setCursor(57, 34);
+  M5.Display.setCursor(55, 36);
   M5.Display.print(AP_SSID);
 
   M5.Display.setTextColor(muted, panel);
   M5.Display.setCursor(12, 51);
   M5.Display.print("PASS");
   M5.Display.setTextColor(foreground, panel);
-  M5.Display.setCursor(57, 51);
+  M5.Display.setCursor(55, 51);
   M5.Display.print(wifiPassword);
 
+  M5.Display.setTextSize(2);
   M5.Display.setTextColor(accent, panel);
-  M5.Display.setCursor(12, 68);
-  M5.Display.print("OPEN  192.168.4.1");
+  M5.Display.setCursor(12, 65);
+  M5.Display.print("OPEN");
+  M5.Display.setTextColor(foreground, panel);
+  M5.Display.setCursor(66, 65);
+  M5.Display.print("192.168.4.1");
+  M5.Display.setTextSize(1);
 
-  M5.Display.fillRoundRect(12, 87, 94, 19, 5, sdAvailable() ? 0x1D66 : 0x6228);
-  M5.Display.fillRoundRect(112, 87, 116, 19, 5, flashMounted ? 0x1D66 : 0x6228);
-  M5.Display.setTextColor(sdAvailable() ? good : bad, sdAvailable() ? 0x1D66 : 0x6228);
-  M5.Display.setCursor(18, 93);
-  M5.Display.print(sdAvailable() ? "SD  READY" : "SD  OFF");
-  M5.Display.setTextColor(flashMounted ? good : bad, flashMounted ? 0x1D66 : 0x6228);
-  M5.Display.setCursor(119, 93);
-  M5.Display.print(flashMounted ? "FLASH  READY" : "FLASH  OFF");
+  const int cardY = 89;
+  const int cardH = 25;
+  const int sdX = 12;
+  const int sdW = 102;
+  const int flashX = 119;
+  const int flashW = width - flashX - 12;
+  M5.Display.fillRoundRect(sdX, cardY, sdW, cardH, 5, panel2);
+  M5.Display.fillRoundRect(flashX, cardY, flashW, cardH, 5, panel2);
+
+  M5.Display.setTextColor(sdReady ? good : bad, panel2);
+  M5.Display.setCursor(sdX + 6, cardY + 4);
+  M5.Display.print(sdReady ? "SD  READY" : "SD  OFF");
+  M5.Display.setTextColor(flashReady ? good : bad, panel2);
+  M5.Display.setCursor(flashX + 6, cardY + 4);
+  M5.Display.print(flashReady ? "FLASH  READY" : "FLASH  OFF");
+
+  const int sdBarX = sdX + 6;
+  const int sdBarY = cardY + 16;
+  const int sdBarW = sdW - 12;
+  const int flashBarX = flashX + 6;
+  const int flashBarY = cardY + 16;
+  const int flashBarW = flashW - 12;
+  M5.Display.fillRoundRect(sdBarX, sdBarY, sdBarW, 4, 2, track);
+  M5.Display.fillRoundRect(flashBarX, flashBarY, flashBarW, 4, 2, track);
+  if (sdReady && sdPercent > 0) {
+    M5.Display.fillRoundRect(sdBarX, sdBarY, max(1, sdBarW * sdPercent / 100), 4, 2, accent);
+  }
+  if (flashReady && flashPercent > 0) {
+    M5.Display.fillRoundRect(flashBarX, flashBarY, max(1, flashBarW * flashPercent / 100), 4, 2, accent);
+  }
 
   M5.Display.setTextColor(muted, panel);
-  M5.Display.setCursor(12, height - 18);
-  M5.Display.print("A: retry SD       B: restart");
+  M5.Display.setCursor(12, height - 13);
+  M5.Display.print("A: retry SD");
+  M5.Display.setCursor(width - 82, height - 13);
+  M5.Display.print("B: restart");
 }
-
 void setupServer() {
   server.on("/", HTTP_GET, []() {
     server.send_P(200, "text/html; charset=utf-8", INDEX_HTML);
