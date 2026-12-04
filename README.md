@@ -6,7 +6,9 @@ Wi-Fi file manager firmware for **M5Stack StickS3**. The device creates a passwo
 
 - Separate **microSD** and **internal LittleFS** storage views.
 - Upload files from a phone to either storage and download files to the phone.
-- Create folders, rename files, delete files and select multiple items.
+- Preview supported text, image, audio, video and PDF files directly in the phone browser.
+- Package selected files (and files inside selected folders) into one ZIP download on the phone.
+- Create folders, rename files, recursively delete selected folders and select multiple items.
 - Copy or move files and folders between microSD and internal flash. Folder transfers are recursive and streamed in small chunks.
 - Storage free-space indicators, search, upload progress and responsive mobile interface.
 - Compact StickS3 screen with SSID, Wi-Fi password, IP address and storage state.
@@ -49,6 +51,6 @@ The password is generated once and saved in NVS, so it remains the same after a 
 
 - The firmware never formats LittleFS automatically. If it cannot mount, it reports internal storage as unavailable rather than erasing data.
 - Upload does not overwrite existing files. Rename or remove the destination first.
-- Folder deletion is intentionally limited to empty folders. Copy/move between storage volumes supports nested folders.
+- ZIP export uses standard ZIP32 with stored entries (no compression); selected folders are traversed recursively. Copy/move between storage volumes supports nested folders.
 - During transfers, keep the device powered and do not remove the microSD card.
 - The firmware build can be validated by CI, but actual SD module wiring and behavior must still be checked on the physical hardware with non-important test files first.
