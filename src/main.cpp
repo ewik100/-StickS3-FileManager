@@ -368,6 +368,7 @@ button,.tab,.storage,.file-row,.crumb{ -webkit-tap-highlight-color:transparent }
       <button class="btn subtle view-toggle" id="viewBtn" type="button" aria-pressed="false">▦ Карточки</button>
     </div>
   </section>
+  <div class="drop" id="dropZone">Перетащите файлы сюда или нажмите «Загрузить».</div>
 
   <div class="upload-panel" id="uploadPanel"><div class="upload-status" id="uploadStatus">Готово к загрузке</div><div class="upload-progress"><span id="progressBar"></span></div></div>
   <div class="pathbar">
@@ -887,6 +888,10 @@ function uploadFiles(files){
     setTimeout(()=>{$('uploadPanel').classList.remove('active');$('uploadStatus').textContent='Готово к загрузке';},4500);
   })();
 }
+const drop=$('dropZone');
+drop.addEventListener('dragover',event=>{event.preventDefault();drop.classList.add('drag');});
+drop.addEventListener('dragleave',()=>drop.classList.remove('drag'));
+drop.addEventListener('drop',event=>{event.preventDefault();drop.classList.remove('drag');uploadFiles(event.dataTransfer.files);});
 $('refreshBtn').addEventListener('click',refresh);
 $('sdCard').addEventListener('click',()=>setVolume('sd'));
 $('flashCard').addEventListener('click',openFlashStorage);
