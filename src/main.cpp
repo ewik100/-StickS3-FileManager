@@ -327,15 +327,25 @@ h1{font-size:clamp(23px,4vw,31px);line-height:1.12;letter-spacing:-.035em;margin
 <div class="preview" id="preview" role="dialog" aria-modal="true" aria-label="Просмотр файла"><section class="preview-card">
 <header class="preview-head"><div class="preview-title" id="previewTitle">Просмотр файла</div><div class="preview-actions">
 <button class="btn subtle" id="previewDownload" type="button">Скачать</button><button class="btn danger" id="previewClose" type="button">Закрыть</button></div></header>
-<iframe class="preview-frame" id="previewFrame" title="Содержимое файла"></iframe><div class="preview-hint">Файл отображается в браузере телефона. Если формат не поддерживается браузером, используйте «Скачать».</div>
+<iframe class="preview-frame" id="previewFrame" title="Содержимое файла" sandbox=""></iframe><div class="preview-hint">Файл отображается в браузере телефона. Если формат не поддерживается браузером, используйте «Скачать».</div>
 </section></div>
 
 <script>
 (function(){
 'use strict';
 const $ = id => document.getElementById(id);
-const state = {volume:'sd',paths:{sd:'/',flash:'/'},items:[],selected:new Set(),info:null,
-  nextOffset:0,hasMore:false,loadingMore:false,uploading:false,view:'list',filter:'all',sort:'name'};
+function loadUiPrefs(){
+  try{return JSON.parse(localStorage.getItem('stickS3FileHubPrefs')||'{}')||{};}catch(_){return {};}
+}
+const savedPrefs=loadUiPrefs();
+const state = {volume:['sd','flash'].includes(savedPrefs.volume)?savedPrefs.volume:'sd',
+  paths:{sd:typeof savedPrefs.sdPath==='string'?savedPrefs.sdPath:'/',
+         flash:typeof savedPrefs.flashPath==='string'?savedPrefs.flashPath:'/'},
+  items:[],selected:new Set(),info:null,nextOffset:0,hasMore:false,loadingMore:false,
+  uploading:false,view:savedPrefs.view==='grid'?'grid':'list',
+  filter:['all','files','folders'].includes(savedPrefs.filter)?savedPrefs.filter:'all',
+  sort:['name','size','type'].includes(savedPrefs.sort)?savedPrefs.sort:'name',
+  sortDesc:!!savedPrefs.sortDesc};
 let toastTimer = 0;
 let refreshSerial = 0;
 let searchTimer = 0;
@@ -354,6 +364,12 @@ function formatBytes(value){
   return n.toFixed(1)+' '+units[i];
 }
 function currentPath(){return state.paths[state.volume]||'/';}
+function saveUiPrefs(){
+  try{localStorage.setItem('stickS3FileHubPrefs',JSON.stringify({
+    volume:state.volume,sdPath:state.paths.sd,flashPath:state.paths.flash,
+    view:state.view,filter:state.filter,sort:state.sort,sortDesc:state.sortDesc
+  }));}catch(_){}
+}
 function basename(path){return path.substring(path.lastIndexOf('/')+1);}
 function joinPath(a,b){return (a==='/'?'':a)+'/'+b;}
 async function request(url, options){
@@ -419,6 +435,7 @@ function setVolume(volume){
   if(state.uploading){notify('Дождитесь завершения загрузки файлов');return;}
   state.volume=volume;
   state.selected.clear();
+  saveUiPrefs();
   $('sdTab').classList.toggle('active',volume==='sd');
   $('flashTab').classList.toggle('active',volume==='flash');
   $('sdCard').classList.toggle('active',volume==='sd');
@@ -470,14 +487,14 @@ function visibleItems(){
   const items=state.items.filter(item=>
     item.name.toLocaleLowerCase().includes(query)&&
     (filter==='all'||(filter==='files'&&!item.dir)||(filter==='folders'&&item.dir)));
-  const sort=$('sortSelect').value;
+  const sort=state.sort;
   items.sort((a,b)=>{
     if(a.dir!==b.dir)return a.dir?-1:1;
     let value=0;
     if(sort==='size')value=(Number(a.size)||0)-(Number(b.size)||0);
     else if(sort==='type')value=fileKind(a.name,false).label.localeCompare(fileKind(b.name,false).label,'ru')||a.name.localeCompare(b.name,'ru');
     else value=a.name.localeCompare(b.name,'ru');
-    return value;
+    return state.sortDesc?-value:value;
   });
   return items;
 }
@@ -490,8 +507,11 @@ function renderList(){
   updateMetrics(items);
   if(!items.length){
     const empty=document.createElement('div');empty.className='empty';
+    const query=$('search').value.trim();
     empty.textContent=query?'Ничего не найдено':'Эта папка пока пуста';
-    root.appendChild(empty);updateSelection();return;
+    root.appendChild(empty);
+    $('pagination').hidden=!state.hasMore;
+    updateSelection();return;
   }
   for(const item of items){
     const path=joinPath(currentPath(),item.name);
@@ -574,12 +594,12 @@ async function loadMore(){
 function escapeText(value){
   return String(value).replace(/[&<>"]/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
 }
-function openFolder(path){state.paths[state.volume]=path;state.selected.clear();refresh();}
+function openFolder(path){state.paths[state.volume]=path;state.selected.clear();saveUiPrefs();refresh();}
 function goUp(){
   const path=currentPath();
   if(path==='/') return;
   const parent=path.substring(0,path.lastIndexOf('/'))||'/';
-  state.paths[state.volume]=parent;state.selected.clear();refresh();
+  state.paths[state.volume]=parent;state.selected.clear();saveUiPrefs();refresh();
 }
 function download(path){window.location.href='/download?vol='+encodeURIComponent(state.volume)+'&p='+encodeURIComponent(path);}
 function preview(path){
@@ -713,13 +733,17 @@ $('search').addEventListener('input',()=>{
   clearTimeout(searchTimer);
   searchTimer=setTimeout(refresh,260);
 });
-$('filterSelect').addEventListener('change',renderList);
-$('sortSelect').addEventListener('change',renderList);
+$('filterSelect').value=state.filter;
+$('sortSelect').value=state.sort;
+$('viewBtn').textContent=state.view==='grid'?'☰ Список':'▦ Карточки';
+$('viewBtn').setAttribute('aria-pressed',String(state.view==='grid'));
+$('filterSelect').addEventListener('change',()=>{state.filter=$('filterSelect').value;saveUiPrefs();renderList();});
+$('sortSelect').addEventListener('change',()=>{state.sort=$('sortSelect').value;saveUiPrefs();renderList();});
 $('viewBtn').addEventListener('click',()=>{
   state.view=state.view==='list'?'grid':'list';
   $('viewBtn').textContent=state.view==='grid'?'☰ Список':'▦ Карточки';
   $('viewBtn').setAttribute('aria-pressed',String(state.view==='grid'));
-  renderList();
+  saveUiPrefs();renderList();
 });
 $('loadMoreBtn').addEventListener('click',loadMore);
 $('selectBtn').addEventListener('click',selectAll);
@@ -732,7 +756,12 @@ $('copyBtn').addEventListener('click',()=>transferSelected('copy'));
 $('moveBtn').addEventListener('click',()=>transferSelected('move'));
 $('previewClose').addEventListener('click',closePreview);
 $('preview').addEventListener('click',event=>{if(event.target===$('preview'))closePreview();});
-document.addEventListener('keydown',event=>{if(event.key==='Escape')closePreview();});
+document.addEventListener('keydown',event=>{
+  if(event.key==='Escape')closePreview();
+  if(event.key==='/'&&!event.ctrlKey&&!event.metaKey&&!['INPUT','TEXTAREA'].includes(document.activeElement.tagName)){
+    event.preventDefault();$('search').focus();
+  }
+});
 const drop=$('dropZone');
 drop.addEventListener('dragover',event=>{event.preventDefault();drop.classList.add('drag');});
 drop.addEventListener('dragleave',()=>drop.classList.remove('drag'));
