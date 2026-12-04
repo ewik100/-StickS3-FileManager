@@ -10,7 +10,10 @@ Wi-Fi file manager firmware for **M5Stack StickS3**. The device creates a passwo
 - Package selected files (and files inside selected folders) into one ZIP download on the phone.
 - Create folders, rename files, recursively delete selected folders and select multiple items.
 - Copy or move files and folders between microSD and internal flash. Folder transfers are recursive and streamed in small chunks.
-- Storage free-space indicators, search, upload progress and responsive mobile interface.
+- Visual storage-usage meters, file/folder counters, file-type badges, list/card layouts, sorting and file/folder filters.
+- Server-side search across the entire current folder, with pagination for folders containing more than 100 entries.
+- Multi-file upload queue with total progress, per-file progress, continued uploads after an individual failure and a final success/error summary.
+- Responsive mobile interface with clickable breadcrumbs and selection-aware bulk actions.
 - Compact StickS3 screen with SSID, Wi-Fi password, IP address and storage state.
 - Persistent Wi-Fi password stored in NVS.
 - No automatic LittleFS format on mount failure.
@@ -51,6 +54,6 @@ The password is generated once and saved in NVS, so it remains the same after a 
 
 - The firmware never formats LittleFS automatically. If it cannot mount, it reports internal storage as unavailable rather than erasing data.
 - Upload does not overwrite existing files. Rename or remove the destination first.
-- ZIP export uses standard ZIP32 with stored entries (no compression); selected folders are traversed recursively. Copy/move between storage volumes supports nested folders.
+- ZIP export uses standard ZIP32 with stored entries (no compression); selected folders are traversed recursively. Large folders are browsed in 100-entry pages. Copy/move between storage volumes supports nested folders.
 - During transfers, keep the device powered and do not remove the microSD card.
 - The firmware build can be validated by CI, but actual SD module wiring and behavior must still be checked on the physical hardware with non-important test files first.
