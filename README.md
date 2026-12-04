@@ -41,7 +41,7 @@ GitHub Actions builds the firmware on every push to `main` and stores the binary
 2. The StickS3 display shows the Wi-Fi network name and generated password.
 3. Connect the phone to that Wi-Fi network.
 4. Open `http://192.168.4.1` in the phone browser.
-5. Select microSD or internal memory and transfer files.
+5. Select microSD or internal memory and transfer files. If the internal-memory card reports that its filesystem is not ready, tap that card and confirm one-time initialization; this formats only the internal LittleFS partition.
 
 The password is generated once and saved in NVS, so it remains the same after a restart. Hold the device's normal power control to power it on/off; button A retries microSD initialization and button B restarts the firmware.
 
