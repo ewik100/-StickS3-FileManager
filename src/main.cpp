@@ -337,6 +337,7 @@ const state = {volume:'sd',paths:{sd:'/',flash:'/'},items:[],selected:new Set(),
   nextOffset:0,hasMore:false,loadingMore:false,uploading:false,view:'list',filter:'all',sort:'name'};
 let toastTimer = 0;
 let refreshSerial = 0;
+let searchTimer = 0;
 function notify(message){
   $('toast').textContent = message;
   $('toast').classList.add('show');
@@ -531,7 +532,8 @@ async function refresh(){
     const info=await request('/api/info');
     if(ticket!==refreshSerial)return;
     renderStats(info);
-    const data=await request('/api/list?vol='+encodeURIComponent(volume)+'&p='+encodeURIComponent(path)+'&offset=0');
+    const query=$('search').value.trim();
+    const data=await request('/api/list?vol='+encodeURIComponent(volume)+'&p='+encodeURIComponent(path)+'&offset=0&q='+encodeURIComponent(query));
     if(ticket!==refreshSerial||volume!==state.volume||path!==currentPath())return;
     state.items=data.items||[];
     state.nextOffset=Number(data.nextOffset)||state.items.length;
@@ -552,7 +554,8 @@ async function loadMore(){
   const ticket=refreshSerial,volume=state.volume,path=currentPath(),offset=state.nextOffset;
   $('loadMoreBtn').disabled=true;$('loadMoreBtn').textContent='Загрузка…';
   try{
-    const data=await request('/api/list?vol='+encodeURIComponent(volume)+'&p='+encodeURIComponent(path)+'&offset='+offset);
+    const query=$('search').value.trim();
+    const data=await request('/api/list?vol='+encodeURIComponent(volume)+'&p='+encodeURIComponent(path)+'&offset='+offset+'&q='+encodeURIComponent(query));
     if(ticket!==refreshSerial||volume!==state.volume||path!==currentPath())return;
     state.items=state.items.concat(data.items||[]);
     state.nextOffset=Number(data.nextOffset)||state.items.length;
@@ -701,7 +704,10 @@ $('upBtn').addEventListener('click',goUp);
 $('folderBtn').addEventListener('click',folder);
 $('uploadBtn').addEventListener('click',()=>$('fileInput').click());
 $('fileInput').addEventListener('change',event=>uploadFiles(event.target.files));
-$('search').addEventListener('input',renderList);
+$('search').addEventListener('input',()=>{
+  clearTimeout(searchTimer);
+  searchTimer=setTimeout(refresh,260);
+});
 $('filterSelect').addEventListener('change',renderList);
 $('sortSelect').addEventListener('change',renderList);
 $('viewBtn').addEventListener('click',()=>{
@@ -886,12 +892,18 @@ void handleList() {
   response = "{\"ok\":true,\"items\":[";
   bool first = true;
   const uint32_t requestedOffset = static_cast<uint32_t>(max(0L, server.arg("offset").toInt()));
+  String searchQuery=server.arg("q");searchQuery.toLowerCase();
   uint32_t skipped = 0;
   uint16_t count = 0;
   bool truncated = false;
 
   File entry = directory.openNextFile();
   while (entry) {
+    const String name = baseName(String(entry.name()));
+    String loweredName=name;loweredName.toLowerCase();
+    if(searchQuery.length()&&loweredName.indexOf(searchQuery)<0){
+      entry.close();entry=directory.openNextFile();yield();continue;
+    }
     if (skipped < requestedOffset) {
       ++skipped;entry.close();entry=directory.openNextFile();yield();continue;
     }
@@ -900,7 +912,6 @@ void handleList() {
       entry.close();
       break;
     }
-    const String name = baseName(String(entry.name()));
     if (name.length()) {
       if (!first) response += ",";
       first = false;
