@@ -1,33 +1,59 @@
 name: Build firmware
+
 on:
   push:
     branches: [main]
     tags: ["v*"]
   workflow_dispatch:
+
 permissions:
   contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+
       - name: Install PlatformIO
-        run: pip install platformio
-      - name: Compile
+        run: python -m pip install --upgrade platformio
+
+      - name: Compile StickS3 firmware
         run: pio run -e sticks3
-      - name: Package
+
+      - name: Verify and package
+        shell: bash
         run: |
+          set -euo pipefail
+          BIN=".pio/build/sticks3/firmware.bin"
+          test -s "$BIN"
           mkdir -p release
-          cp .pio/build/sticks3/firmware.bin release/StickS3-FileManager.bin
+          cp "$BIN" release/StickS3-FileHub.bin
           cp README.md docs/HARDWARE.md release/
-          cd release && zip -r ../StickS3-FileManager.zip .
-      - uses: actions/upload-artifact@v4
+          printf "Build target: StickS3 / ESP32-S3\n" > release/BUILD-INFO.txt
+          printf "Commit: %s\n" "$GITHUB_SHA" >> release/BUILD-INFO.txt
+          sha256sum release/StickS3-FileHub.bin > release/SHA256SUMS.txt
+          cd release
+          zip -r ../StickS3-FileHub-package.zip .
+
+      - name: Upload firmware binary
+        uses: actions/upload-artifact@v4
         with:
-          name: StickS3-FileManager-firmware
-          path: |
-            .pio/build/sticks3/firmware.bin
-            StickS3-FileManager.zip
+          name: StickS3-FileHub-bin
+          path: release/StickS3-FileHub.bin
           if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload complete package
+        uses: actions/upload-artifact@v4
+        with:
+          name: StickS3-FileHub-package
+          path: StickS3-FileHub-package.zip
+          if-no-files-found: error
+          retention-days: 30

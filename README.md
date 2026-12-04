@@ -1,16 +1,54 @@
-# StickS3 File Manager
+# StickS3 File Hub
 
-Wi-Fi file manager firmware for M5Stack StickS3. It creates a password-protected Wi-Fi access point; connect a phone and open http://192.168.4.1.
+Wi-Fi file manager firmware for **M5Stack StickS3**. The device creates a password-protected local Wi-Fi access point. Connect a phone to **StickS3-FileManager**, then open **http://192.168.4.1**.
 
-Features: responsive mobile web interface, microSD listing, phone-to-SD upload, SD-to-phone download, folder creation, rename, delete files and empty folders, multi-select delete, storage statistics and upload progress.
+## Features
+
+- Separate **microSD** and **internal LittleFS** storage views.
+- Upload files from a phone to either storage and download files to the phone.
+- Create folders, rename files, delete files and select multiple items.
+- Copy or move files and folders between microSD and internal flash. Folder transfers are recursive and streamed in small chunks.
+- Storage free-space indicators, search, upload progress and responsive mobile interface.
+- Compact StickS3 screen with SSID, Wi-Fi password, IP address and storage state.
+- Persistent Wi-Fi password stored in NVS.
+- No automatic LittleFS format on mount failure.
 
 ## Hardware
-StickS3 has no built-in microSD slot. An external SPI microSD reader is required. Default Hat2 GPIO mapping: SCK=5, MISO=4, MOSI=6, CS=7. Connect GND and suitable power. Use 3.3V-compatible logic. Verify your exact module and wiring before powering it.
+
+StickS3 does **not** have a built-in microSD slot. An external SPI microSD reader is required. The default Hat2 GPIO mapping is documented in [docs/HARDWARE.md](docs/HARDWARE.md). Use 3.3V-compatible SPI logic and verify the exact reader's power requirements and wiring before connecting it.
 
 ## Build
-Install PlatformIO and run pio run -e sticks3. Output: .pio/build/sticks3/firmware.bin.
 
-On first boot, the screen displays the generated Wi-Fi password. Connect your phone to StickS3-FileManager and visit http://192.168.4.1.
+The project uses the official StickS3 PlatformIO target configuration (ESP32-S3, 8 MB flash, QIO/OPI memory) with M5Unified 0.2.12 or newer.
 
-## Limitations
-Folder deletion is limited to empty folders. File transfers are streamed. Do not remove the SD card or power off during writes. This is an initial test build; test with non-important files first.
+Install PlatformIO and run:
+
+```bash
+pio run -e sticks3
+```
+
+The application binary is generated at:
+
+```
+.pio/build/sticks3/firmware.bin
+```
+
+GitHub Actions builds the firmware on every push to `main` and stores the binary and package as workflow artifacts.
+
+## First start
+
+1. Flash the application binary to the StickS3 using your preferred ESP32-S3 flashing tool.
+2. The StickS3 display shows the Wi-Fi network name and generated password.
+3. Connect the phone to that Wi-Fi network.
+4. Open `http://192.168.4.1` in the phone browser.
+5. Select microSD or internal memory and transfer files.
+
+The password is generated once and saved in NVS, so it remains the same after a restart. Hold the device's normal power control to power it on/off; button A retries microSD initialization and button B restarts the firmware.
+
+## Safety and limitations
+
+- The firmware never formats LittleFS automatically. If it cannot mount, it reports internal storage as unavailable rather than erasing data.
+- Upload does not overwrite existing files. Rename or remove the destination first.
+- Folder deletion is intentionally limited to empty folders. Copy/move between storage volumes supports nested folders.
+- During transfers, keep the device powered and do not remove the microSD card.
+- The firmware build can be validated by CI, but actual SD module wiring and behavior must still be checked on the physical hardware with non-important test files first.

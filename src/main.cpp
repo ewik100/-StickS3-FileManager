@@ -3,45 +3,1052 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <SPI.h>
+#include <FS.h>
 #include <SD.h>
 #include <LittleFS.h>
 #include <Preferences.h>
-static constexpr int SCK_SD=5,MISO_SD=4,MOSI_SD=6,CS_SD=7;
-WebServer web(80); SPIClass sdSPI(FSPI); Preferences prefs;
-String ap="StickS3-FileManager",pw; bool sdOK=false,flashOK=false;
-FS* activeFS(){String v=web.arg("vol");if(v=="flash")return flashOK?&LittleFS:nullptr;return (sdOK&&SD.cardType()!=CARD_NONE)?&SD:nullptr;}
-const char HTML[] PROGMEM=R"PAGE(
-<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#101522"><title>StickS3 Files</title><style>
-:root{color-scheme:dark;--bg:#0d111a;--p:#182130;--l:#2c3a50;--t:#edf3ff;--m:#94a3b8;--a:#79a8ff}*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 20% 0,#243858,transparent 45%),var(--bg);color:var(--t);font:15px system-ui}header{position:sticky;top:0;background:#0d111aee;padding:17px;border-bottom:1px solid var(--l);display:flex;justify-content:space-between}main{max-width:900px;margin:auto;padding:16px}button,input{background:var(--p);color:var(--t);border:1px solid var(--l);border-radius:11px;padding:10px 12px}button{cursor:pointer;font-weight:650}.primary{background:var(--a);color:#091426}.tools,.stats{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:13px}.stat{background:var(--p);border:1px solid var(--l);border-radius:10px;padding:9px;color:var(--m);font-size:12px}.stat b{color:var(--t)}.card{border:1px solid var(--l);border-radius:16px;background:#151d2a;overflow:hidden}.path{padding:13px;border-bottom:1px solid var(--l);color:#a9c8ff}.row{display:flex;align-items:center;gap:10px;padding:12px;border-bottom:1px solid #293447}.ico{font-size:22px}.meta{flex:1;min-width:0}.name{overflow-wrap:anywhere;font-weight:650}.sub{font-size:12px;color:var(--m)}.mini{padding:7px;font-size:12px}.empty{text-align:center;padding:35px;color:var(--m)}#upload{display:none}.drop{margin-top:14px;padding:20px;border:1px dashed #536782;border-radius:14px;text-align:center;color:var(--m)}.bar{height:5px;background:#29364b;margin-top:10px}.bar i{display:block;width:0;height:100%;background:#57d6a0}#toast{position:fixed;bottom:15px;left:50%;transform:translateX(-50%);background:#26364d;padding:11px;border-radius:10px;opacity:0}#toast.show{opacity:1}</style></head><body>
-<header><b>▣ STICKS3 FILES<br><small>Local Wi-Fi file manager</small></b><button onclick="refresh()">↻</button></header><main><div class="stats"><div class="stat">microSD <b id="sd">…</b></div><div class="stat">Свободно <b id="free">—</b></div><div class="stat">Всего <b id="total">—</b></div></div><div class="tools"><select id="volume" onchange="refresh()"><option value="sd">microSD</option><option value="flash">Внутренняя память</option></select><button class="primary" onclick="document.getElementById('upload').click()">＋ Загрузить</button><button onclick="folder()">＋ Папка</button><button onclick="all()">Выбрать всё</button><button onclick="delAll()">Удалить выбранное</button><input id="search" placeholder="Поиск…" oninput="draw()"></div><div class="card"><div class="path"><button onclick="up()">↑</button> <span id="path">/</span></div><div id="list"><div class="empty">Загрузка…</div></div></div><input id="upload" type="file" multiple onchange="upload(this.files)"><div class="drop" id="drop">Перетащите файлы сюда или нажмите «Загрузить»<div id="progress"></div><div class="bar"><i id="bar"></i></div></div><p style="color:var(--m);font-size:12px">Передача выполняется по локальной Wi-Fi сети. Не извлекайте microSD и не выключайте устройство во время записи. Удаление папок доступно только для пустых папок.</p></main><div id="toast"></div>
+
+namespace {
+constexpr int SD_SCK = 5;
+constexpr int SD_MISO = 4;
+constexpr int SD_MOSI = 6;
+constexpr int SD_CS = 7;
+constexpr uint32_t SD_SPI_HZ = 10000000;
+constexpr uint16_t MAX_LIST_ITEMS = 100;
+constexpr uint16_t MAX_TRANSFER_ITEMS = 500;
+constexpr uint8_t MAX_TREE_DEPTH = 10;
+
+const char *const AP_SSID = "StickS3-FileManager";
+WebServer server(80);
+SPIClass sdSPI(FSPI);
+Preferences preferences;
+
+String wifiPassword;
+bool sdMounted = false;
+bool flashMounted = false;
+
+File uploadFile;
+FS *uploadFS = nullptr;
+String uploadTarget;
+bool uploadFailed = false;
+String uploadError;
+
+uint8_t transferBuffer[2048];
+
+const char INDEX_HTML[] PROGMEM = R"HTML(
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b1220">
+<title>StickS3 · File Hub</title>
+<style>
+:root{
+  color-scheme:dark;
+  --bg:#0b1220;--panel:#111c2d;--panel2:#15243a;--line:#263851;
+  --text:#edf4ff;--muted:#91a5bf;--accent:#5de0c2;--blue:#8eb8ff;
+  --danger:#ff7885;--ok:#65dba5;--shadow:0 18px 48px #02071166;
+}
+*{box-sizing:border-box}
+html{min-width:320px;background:var(--bg)}
+body{margin:0;min-width:320px;min-height:100vh;color:var(--text);
+  background:radial-gradient(900px 420px at 85% -10%,#1d3d5a77,transparent 65%),
+             radial-gradient(700px 340px at -15% 15%,#173b4770,transparent 60%),var(--bg);
+  font:15px/1.45 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+button,input{font:inherit}
+button{color:inherit;cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.top{position:sticky;z-index:5;top:0;border-bottom:1px solid #263851aa;
+  background:#0b1220eF;backdrop-filter:blur(16px)}
+.top-inner{width:min(1040px,100%);margin:auto;padding:13px 18px;display:flex;
+  align-items:center;justify-content:space-between;gap:12px}
+.brand{display:flex;align-items:center;gap:11px;min-width:0}
+.logo{width:38px;height:38px;flex:0 0 38px;border-radius:12px;display:grid;place-items:center;
+  color:#06231e;background:linear-gradient(145deg,#76f0d2,#42bcae);font-weight:900;font-size:19px;
+  box-shadow:0 5px 20px #48d8bd33}
+.brand-title{font-size:15px;font-weight:800;letter-spacing:.08em;white-space:nowrap}
+.brand-sub{font-size:11px;color:var(--muted);letter-spacing:.04em}
+.ip-pill{flex:0 0 auto;padding:7px 10px;border:1px solid var(--line);border-radius:999px;
+  color:#bcd3ee;font-size:12px;background:#111c2d}
+main{width:min(1040px,100%);margin:0 auto;padding:22px 18px 42px}
+.intro{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin:6px 0 18px}
+h1{font-size:clamp(23px,4vw,31px);line-height:1.12;letter-spacing:-.035em;margin:0}
+.lead{margin:7px 0 0;color:var(--muted);font-size:13px}
+.refresh{border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:10px 13px;
+  white-space:nowrap}
+.storage-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:18px 0}
+.storage{min-width:0;text-align:left;border:1px solid var(--line);border-radius:17px;padding:14px 15px;
+  background:linear-gradient(145deg,#15243a,#101a2a);box-shadow:var(--shadow);transition:.18s ease}
+.storage.active{border-color:#5de0c288;box-shadow:0 0 0 1px #5de0c222,var(--shadow)}
+.storage-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.storage-name{font-weight:750}
+.badge{font-size:10px;text-transform:uppercase;letter-spacing:.07em;padding:4px 7px;border-radius:99px;
+  color:var(--ok);background:#65dba51a;border:1px solid #65dba533}
+.badge.off{color:#ffb5bd;background:#ff78851a;border-color:#ff788533}
+.storage-space{margin-top:8px;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.storage-space b{color:var(--text);font-weight:650}
+.toolbar{border:1px solid var(--line);background:#101a2aeb;border-radius:18px;padding:13px;
+  box-shadow:var(--shadow)}
+.vol-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px}
+.tab{border:1px solid var(--line);background:#111c2d;border-radius:11px;padding:10px 12px;
+  font-weight:700;color:var(--muted);min-width:0}
+.tab.active{background:#1b3d45;border-color:#4bcbb0;color:#a6f8e5}
+.tool-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.search-wrap{flex:1 1 190px;min-width:130px}
+.search{width:100%;min-width:0;border:1px solid var(--line);background:#0b1422;color:var(--text);
+  border-radius:11px;padding:10px 12px}
+.btn{border:1px solid var(--line);background:#1a2a40;border-radius:11px;padding:10px 12px;
+  font-weight:650;font-size:13px;transition:transform .12s,border-color .12s,background .12s}
+.btn:active{transform:scale(.97)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#08241f}
+.btn.subtle{background:#122137}
+.btn.danger{color:#ffb1ba;border-color:#663642;background:#281a27}
+.btn:disabled{opacity:.42;cursor:not-allowed}
+.pathbar{display:flex;align-items:center;gap:9px;min-width:0;margin:16px 2px 10px}
+.up{width:37px;height:37px;flex:0 0 37px;border:1px solid var(--line);background:var(--panel);
+  border-radius:11px;font-size:18px}
+.path-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#b5c9e2;
+  font-size:13px}
+.selection-line{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:9px 2px;
+  min-height:23px;color:var(--muted);font-size:12px}
+.selection-actions{display:flex;gap:6px;flex-wrap:wrap}
+.selection-actions .btn{padding:7px 9px;font-size:11px}
+.file-panel{border:1px solid var(--line);background:#101a2a;border-radius:17px;overflow:visible;
+  box-shadow:var(--shadow)}
+.file-head{display:grid;grid-template-columns:26px 26px minmax(0,1fr) 38px;gap:10px;
+  align-items:center;padding:11px 14px;color:#8096b1;font-size:10px;text-transform:uppercase;
+  letter-spacing:.12em;border-bottom:1px solid var(--line)}
+.file-row{position:relative;display:grid;grid-template-columns:26px 26px minmax(0,1fr) 38px;
+  gap:10px;align-items:center;min-height:66px;padding:10px 14px;border-bottom:1px solid #223149}
+.file-row:last-child{border-bottom:0}
+.file-row:hover{background:#15243a88}
+.check{width:17px;height:17px;margin:0;accent-color:var(--accent);cursor:pointer}
+.file-icon{width:26px;height:30px;display:grid;place-items:center;border-radius:8px;
+  background:#20334c;color:#b5d1f6;font-size:16px}
+.file-icon.dir{background:#3a3425;color:#f1ce83}
+.file-main{min-width:0}
+.file-name{display:block;width:100%;min-width:0;padding:0;border:0;background:transparent;
+  text-align:left;color:var(--text);font-weight:650;overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap}
+.file-name:hover{color:var(--accent)}
+.file-meta{margin-top:3px;color:var(--muted);font-size:11px}
+.actions{position:relative;justify-self:end}
+.actions summary{list-style:none;width:34px;height:34px;display:grid;place-items:center;border:1px solid var(--line);
+  border-radius:10px;background:#142239;color:#bdcce0;font-size:20px;cursor:pointer}
+.actions summary::-webkit-details-marker{display:none}
+.menu{position:absolute;right:0;top:39px;z-index:4;width:158px;padding:5px;border:1px solid var(--line);
+  border-radius:12px;background:#17263b;box-shadow:0 14px 32px #0009}
+.menu button{display:block;width:100%;padding:9px 10px;border:0;border-radius:8px;background:transparent;
+  text-align:left;font-size:12px}
+.menu button:hover{background:#263b56}
+.empty{padding:36px 16px;text-align:center;color:var(--muted)}
+.drop{margin-top:14px;border:1px dashed #45617d;border-radius:15px;padding:15px;text-align:center;
+  color:#a9bfd8;background:#111d2e88;font-size:12px}
+.drop.drag{border-color:var(--accent);background:#163b3a}
+.progress{height:5px;margin:10px auto 0;max-width:420px;overflow:hidden;border-radius:99px;background:#26364b}
+.progress span{display:block;width:0;height:100%;background:var(--accent);transition:width .12s}
+.note{margin:14px 3px 0;color:#7187a2;font-size:11px;line-height:1.55}
+.toast{position:fixed;z-index:20;left:50%;bottom:calc(18px + env(safe-area-inset-bottom));max-width:calc(100vw - 28px);
+  transform:translate(-50%,18px);opacity:0;pointer-events:none;padding:11px 15px;border:1px solid #47617e;
+  border-radius:12px;background:#1a2b42;color:var(--text);box-shadow:var(--shadow);
+  transition:.2s ease;font-size:13px;text-align:center;overflow-wrap:anywhere}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+@media(max-width:600px){
+  main{padding:17px 12px 32px}
+  .top-inner{padding:11px 13px}
+  .intro{align-items:center}
+  .lead{font-size:12px;max-width:230px}
+  .storage-grid{gap:8px;margin:14px 0}
+  .storage{padding:11px;border-radius:14px}
+  .storage-name{font-size:13px}
+  .storage-space{font-size:11px}
+  .toolbar{padding:10px;border-radius:15px}
+  .tool-row .btn{flex:1 1 auto}
+  .file-head{padding:9px 10px;grid-template-columns:22px 22px minmax(0,1fr) 34px}
+  .file-row{padding:10px;gap:8px;grid-template-columns:22px 22px minmax(0,1fr) 34px}
+  .file-name{font-size:13px}
+  .selection-line{align-items:flex-start;flex-direction:column}
+  .selection-actions{width:100%}
+  .selection-actions .btn{flex:1}
+}
+@media(max-width:360px){
+  .brand-sub{display:none}
+  .ip-pill{font-size:10px;padding:6px 8px}
+  .storage-space{font-size:10px}
+  .btn{font-size:12px;padding:9px}
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="top-inner">
+    <div class="brand">
+      <div class="logo">S3</div>
+      <div><div class="brand-title">STICK S3 · FILE HUB</div><div class="brand-sub">Локальный файловый менеджер</div></div>
+    </div>
+    <div class="ip-pill">● 192.168.4.1</div>
+  </div>
+</header>
+<main>
+  <section class="intro">
+    <div><h1>Файлы устройства</h1><p class="lead">Управление microSD и внутренней памятью в одной панели.</p></div>
+    <button class="refresh" id="refreshBtn" type="button">↻ Обновить</button>
+  </section>
+
+  <section class="storage-grid" aria-label="Хранилища">
+    <button class="storage active" id="sdCard" data-volume="sd" type="button">
+      <div class="storage-head"><span class="storage-name">▤ microSD</span><span class="badge off" id="sdBadge">Проверка</span></div>
+      <div class="storage-space" id="sdSpace">Получение данных…</div>
+    </button>
+    <button class="storage" id="flashCard" data-volume="flash" type="button">
+      <div class="storage-head"><span class="storage-name">▣ Внутренняя память</span><span class="badge off" id="flashBadge">Проверка</span></div>
+      <div class="storage-space" id="flashSpace">Получение данных…</div>
+    </button>
+  </section>
+
+  <section class="toolbar">
+    <div class="vol-tabs">
+      <button class="tab active" id="sdTab" data-volume="sd" type="button">microSD</button>
+      <button class="tab" id="flashTab" data-volume="flash" type="button">Внутренняя память</button>
+    </div>
+    <div class="tool-row">
+      <label class="search-wrap"><input class="search" id="search" type="search" placeholder="Поиск файлов и папок…" autocomplete="off"></label>
+      <button class="btn primary" id="uploadBtn" type="button">＋ Загрузить</button>
+      <button class="btn subtle" id="folderBtn" type="button">＋ Папка</button>
+      <button class="btn subtle" id="selectBtn" type="button">Выбрать всё</button>
+    </div>
+  </section>
+
+  <div class="pathbar">
+    <button class="up" id="upBtn" type="button" aria-label="На уровень выше">↑</button>
+    <div class="path-text" id="pathText">/</div>
+  </div>
+  <div class="selection-line">
+    <span id="itemCount">Загрузка списка…</span>
+    <div class="selection-actions">
+      <button class="btn subtle" id="copyBtn" type="button" disabled>⇄ Копировать</button>
+      <button class="btn subtle" id="moveBtn" type="button" disabled>↗ Переместить</button>
+      <button class="btn danger" id="deleteBtn" type="button" disabled>Удалить</button>
+    </div>
+  </div>
+
+  <section class="file-panel">
+    <div class="file-head"><span></span><span></span><span>Имя / размер</span><span></span></div>
+    <div id="fileList"><div class="empty">Подключение к устройству…</div></div>
+  </section>
+
+  <input id="fileInput" type="file" multiple hidden>
+  <div class="drop" id="dropZone">Перетащите файлы сюда или используйте кнопку «Загрузить».<div id="uploadStatus"></div><div class="progress"><span id="progressBar"></span></div></div>
+  <p class="note">Передача идёт напрямую по локальной Wi‑Fi сети. Не извлекайте microSD и не выключайте устройство во время записи. При перемещении между хранилищами сначала создаётся копия; исходник удаляется только после успешного копирования.</p>
+</main>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
 <script>
-var cwd='/',items=[],sel={};function E(x){return document.getElementById(x)}function msg(t){E('toast').textContent=t;E('toast').className='show';setTimeout(()=>E('toast').className='',2200)}function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}function fmt(n){if(n<1024)return n+' B';var u=['KB','MB','GB','TB'],i=-1;do{n/=1024;i++}while(n>=1024&&i<3);return n.toFixed(1)+' '+u[i]}
-async function api(url,opt){let r=await fetch(url,opt||{}),j=await r.json().catch(()=>({ok:r.ok,error:r.statusText}));if(!r.ok||j.ok===false)throw Error(j.error||r.statusText);return j}function post(url,d){d.vol=vol();return api(url,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(d)})}
-function vol(){return E('volume').value}async function refresh(){try{let z=await api('/api/info?vol='+vol());E('sd').textContent=z.sd?'подключена':'нет';E('free').textContent=z.sd?fmt(z.free):'—';E('total').textContent=z.sd?fmt(z.total):'—';items=(await api('/api/list?p='+encodeURIComponent(cwd)+'&vol='+vol())).items;sel={};E('path').textContent=cwd;draw()}catch(e){msg(e.message)}}
-function draw(){let q=E('search').value.toLowerCase(),a=items.filter(x=>x.name.toLowerCase().includes(q));a.sort((x,y)=>Number(y.dir)-Number(x.dir)||x.name.localeCompare(y.name));E('list').innerHTML=a.map(x=>{let p=(cwd==='/'?'':cwd)+'/'+x.name;return '<div class="row"><input type="checkbox" '+(sel[p]?'checked':'')+' onchange="toggle('+JSON.stringify(p)+',this.checked)"><span class="ico">'+(x.dir?'📁':'📄')+'</span><div class="meta"><div class="name" onclick="'+(x.dir?'openDir':'download')+'('+JSON.stringify(p)+')">'+esc(x.name)+'</div><div class="sub">'+(x.dir?'Папка':fmt(x.size))+'</div></div>'+(x.dir?'<button class="mini" onclick="openDir('+JSON.stringify(p)+')">Открыть</button>':'<button class="mini" onclick="download('+JSON.stringify(p)+')">↓</button>')+'<button class="mini" onclick="rename('+JSON.stringify(p)+')">Имя</button><button class="mini" onclick="remove('+JSON.stringify(p)+')">×</button></div>'}).join('')||'<div class="empty">Папка пуста</div>'}
-function toggle(p,v){if(v)sel[p]=1;else delete sel[p]}function all(){items.forEach(x=>sel[(cwd==='/'?'':cwd)+'/'+x.name]=1);draw()}function openDir(p){cwd=p;refresh()}function up(){if(cwd!=='/'){cwd=cwd.slice(0,cwd.lastIndexOf('/'))||'/';refresh()}}
-async function folder(){let n=prompt('Название папки');if(n)try{await post('/api/mkdir',{path:(cwd==='/'?'':cwd)+'/'+n});refresh()}catch(e){msg(e.message)}}
-async function rename(p){let n=prompt('Новое имя',p.split('/').pop());if(n)try{await post('/api/rename',{from:p,to:p.slice(0,p.lastIndexOf('/'))+'/'+n});refresh()}catch(e){msg(e.message)}}
-async function remove(p){if(confirm('Удалить '+p+'?'))try{await post('/api/delete',{path:p});refresh()}catch(e){msg(e.message)}}
-async function delAll(){let a=Object.keys(sel);if(!a.length)return msg('Ничего не выбрано');if(confirm('Удалить '+a.length+' элементов?'))try{for(let p of a)await post('/api/delete',{path:p});refresh()}catch(e){msg(e.message)}}
-function download(p){location.href='/download?p='+encodeURIComponent(p)+'&vol='+vol()}async function upload(fs){for(let f of fs){let d=new FormData();d.append('file',f,f.name);try{await new Promise((ok,no)=>{let x=new XMLHttpRequest();x.open('POST','/upload?dir='+encodeURIComponent(cwd)+'&vol='+vol());x.upload.onprogress=e=>{if(e.lengthComputable){E('bar').style.width=Math.round(e.loaded/e.total*100)+'%';E('progress').textContent=f.name}};x.onload=()=>x.status<300?ok():no(Error(x.responseText));x.onerror=()=>no(Error('Связь прервана'));x.send(d)});msg('Загружен: '+f.name)}catch(e){msg(e.message);break}}E('bar').style.width='0';E('progress').textContent='';E('upload').value='';refresh()}
-E('drop').addEventListener('dragover',e=>e.preventDefault());E('drop').addEventListener('drop',e=>{e.preventDefault();upload(e.dataTransfer.files)});refresh();
-</script></body></html>
-)PAGE";
-String jesc(String s){s.replace("\\","\\\\");s.replace("\"","\\\"");s.replace("\n","\\n");return s;}
-String path(String p){p.replace("\\","/");p.trim();if(!p.length())p="/";if(!p.startsWith("/"))p="/"+p;while(p.indexOf("//")>=0)p.replace("//","/");if(p.indexOf("..")>=0||p.indexOf(':')>=0)return "";while(p.length()>1&&p.endsWith("/"))p.remove(p.length()-1);return p;}
-String base(String p){return p.substring(p.lastIndexOf('/')+1);}
-void error(int c,String s){web.send(c,"application/json","{\"ok\":false,\"error\":\""+jesc(s)+"\"}");}
-bool mounted(){return sdOK&&SD.cardType()!=CARD_NONE;}
-void info(){FS* fs=activeFS();uint64_t t=0,u=0;if(fs){if(web.arg("vol")=="flash"){t=LittleFS.totalBytes();u=LittleFS.usedBytes();}else{t=SD.totalBytes();u=SD.usedBytes();}}web.send(200,"application/json","{\"ok\":true,\"sd\":"+String(fs?"true":"false")+",\"total\":"+String((unsigned long long)t)+",\"free\":"+String((unsigned long long)(t>u?t-u:0))+"}");}
-void listFiles(){FS* fs=activeFS();if(!fs)return error(503,"Хранилище недоступно");String p=path(web.arg("p"));if(!p.length())return error(400,"Путь неверен");File d=fs->open(p);if(!d||!d.isDirectory())return error(404,"Папка не найдена");String o="{\"ok\":true,\"items\":[";bool first=true;File f=d.openNextFile();while(f){String n=String(f.name());int k=n.lastIndexOf('/');if(k>=0)n=n.substring(k+1);if(n.length()){if(!first)o+=",";first=false;o+="{\"name\":\""+jesc(n)+"\",\"dir\":"+String(f.isDirectory()?"true":"false")+",\"size\":"+String((unsigned long long)f.size())+"}";}f.close();f=d.openNextFile();yield();if(o.length()>12000)break;}d.close();o+="]}";web.send(200,"application/json",o);}
-void mkdirFile(){FS* fs=activeFS();String p=path(web.arg("path"));if(!fs)return error(503,"Хранилище недоступно");if(!p.length()||p=="/")return error(400,"Путь неверен");if(fs->exists(p))return error(409,"Уже существует");if(!fs->mkdir(p))return error(500,"Не удалось создать");web.send(200,"application/json","{\"ok\":true}");}
-void renameFile(){FS* fs=activeFS();String a=path(web.arg("from")),b=path(web.arg("to"));if(!fs)return error(503,"Хранилище недоступно");if(!a.length()||!b.length()||a=="/"||b=="/")return error(400,"Путь неверен");if(!fs->exists(a))return error(404,"Не найдено");if(fs->exists(b))return error(409,"Уже существует");if(!fs->rename(a,b))return error(500,"Переименование не удалось");web.send(200,"application/json","{\"ok\":true}");}
-void deleteFile(){FS* fs=activeFS();String p=path(web.arg("path"));if(!fs)return error(503,"Хранилище недоступно");if(!p.length()||p=="/")return error(400,"Нельзя удалить корень");File f=fs->open(p);if(!f)return error(404,"Не найдено");bool dir=f.isDirectory();f.close();bool ok=dir?fs->rmdir(p):fs->remove(p);if(!ok)return error(409,dir?"Папка не пуста":"Удаление не удалось");web.send(200,"application/json","{\"ok\":true}");}
-void downloadFile(){FS* fs=activeFS();if(!fs)return web.send(503,"text/plain","Хранилище недоступно");String p=path(web.arg("p"));if(!p.length()||p=="/")return web.send(400,"text/plain","Путь неверен");File f=fs->open(p);if(!f||f.isDirectory()){if(f)f.close();return web.send(404,"text/plain","Файл не найден");}web.sendHeader("Content-Disposition","attachment; filename=\""+base(p)+"\"");web.streamFile(f,"application/octet-stream");f.close();}
-File upFile;FS* upFS=nullptr;bool upBad=false;
-void uploadChunk(){HTTPUpload &u=web.upload();if(u.status==UPLOAD_FILE_START){upFS=activeFS();upBad=!upFS;if(upBad)return;String dir=path(web.arg("dir"));if(!dir.length())dir="/";String n=String(u.filename);n.replace("\\","/");n=base(n);if(!n.length()||n=="."||n==".."){upBad=true;return;}String p=(dir=="/"?"":dir)+"/"+n;if(upFS->exists(p)){upBad=true;return;}upFile=upFS->open(p,FILE_WRITE);if(!upFile)upBad=true;}else if(u.status==UPLOAD_FILE_WRITE){if(!upBad&&upFile&&upFile.write(u.buf,u.currentSize)!=u.currentSize)upBad=true;}else if(u.status==UPLOAD_FILE_END){if(upFile){upFile.flush();upFile.close();}}else if(u.status==UPLOAD_FILE_ABORTED){if(upFile)upFile.close();upBad=true;}}
-void uploadDone(){if(upBad)error(400,"Загрузка не удалась: проверьте карту и свободное место");else web.send(200,"application/json","{\"ok\":true}");}
-void show(){M5.Display.fillScreen(0x0C111B);M5.Display.setTextSize(1);M5.Display.setTextColor(0xF0F4FC);M5.Display.setCursor(7,5);M5.Display.print("STICKS3 FILE MANAGER");M5.Display.drawFastHLine(7,20,226,0x40516B);M5.Display.setTextColor(0x86B3FF);M5.Display.setCursor(8,29);M5.Display.print("Wi-Fi network");M5.Display.setTextColor(0xE6ECF5);M5.Display.setCursor(8,46);M5.Display.print("SSID: "+ap);M5.Display.setCursor(8,62);M5.Display.print("PASS: "+pw);M5.Display.setCursor(8,80);M5.Display.print("http://192.168.4.1");M5.Display.setCursor(8,99);M5.Display.printf("SD: %s  FLASH: %s",mounted()?"READY":"NO",flashOK?"READY":"NO");M5.Display.drawFastHLine(7,117,226,0x40516B);M5.Display.setCursor(8,122);M5.Display.print("A: retry SD   B: restart");}
-void setup(){auto c=M5.config();M5.begin(c);M5.Display.setRotation(1);M5.Display.setBrightness(150);prefs.begin("fmgr",false);pw=prefs.getString("pass","");if(pw.length()<8){char b[16];snprintf(b,sizeof(b),"S3-%08lX",(unsigned long)esp_random());pw=b;prefs.putString("pass",pw);}sdSPI.begin(SCK_SD,MISO_SD,MOSI_SD,CS_SD);sdOK=SD.begin(CS_SD,sdSPI,20000000);flashOK=LittleFS.begin(true);WiFi.mode(WIFI_AP);WiFi.setSleep(false);WiFi.softAP(ap.c_str(),pw.c_str(),6,false,2);web.on("/",HTTP_GET,[]{web.send_P(200,"text/html; charset=utf-8",HTML);});web.on("/api/info",HTTP_GET,info);web.on("/api/list",HTTP_GET,listFiles);web.on("/api/mkdir",HTTP_POST,mkdirFile);web.on("/api/rename",HTTP_POST,renameFile);web.on("/api/delete",HTTP_POST,deleteFile);web.on("/download",HTTP_GET,downloadFile);web.on("/upload",HTTP_POST,uploadDone,uploadChunk);web.onNotFound([](){web.send(404,"text/plain","Not found");});web.begin();show();}
-void loop(){M5.update();if(M5.BtnA.wasPressed()){sdOK=SD.begin(CS_SD,sdSPI,20000000);show();}if(M5.BtnB.wasPressed())ESP.restart();web.handleClient();delay(2);}
+(function(){
+'use strict';
+const $ = id => document.getElementById(id);
+const state = {volume:'sd',paths:{sd:'/',flash:'/'},items:[],selected:new Set(),info:null};
+let toastTimer = 0;
+function notify(message){
+  $('toast').textContent = message;
+  $('toast').classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(()=>$('toast').classList.remove('show'),2600);
+}
+function formatBytes(value){
+  let n = Number(value)||0;
+  if(n < 1024) return n+' Б';
+  const units=['КБ','МБ','ГБ'];
+  let i=-1;
+  do{n/=1024;i++;}while(n>=1024 && i<units.length-1);
+  return n.toFixed(1)+' '+units[i];
+}
+function currentPath(){return state.paths[state.volume]||'/';}
+function basename(path){return path.substring(path.lastIndexOf('/')+1);}
+function joinPath(a,b){return (a==='/'?'':a)+'/'+b;}
+async function request(url, options){
+  const response = await fetch(url, options||{});
+  const type = response.headers.get('content-type')||'';
+  if(!type.includes('application/json')){
+    const message = (await response.text()).slice(0,180);
+    throw new Error(message||('Ошибка HTTP '+response.status));
+  }
+  const data = await response.json();
+  if(!response.ok || data.ok===false) throw new Error(data.error||('Ошибка HTTP '+response.status));
+  return data;
+}
+function post(url, values){
+  const body = new URLSearchParams(values||{});
+  if(!body.has('vol')) body.set('vol',state.volume);
+  return request(url,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body});
+}
+function showStats(volume, data){
+  const prefix=volume==='sd'?'sd':'flash';
+  const badge=$(prefix+'Badge');
+  const space=$(prefix+'Space');
+  const card=$(volume==='sd'?'sdCard':'flashCard');
+  const ready=!!(data&&data.ready);
+  badge.textContent=ready?'Доступно':'Нет доступа';
+  badge.classList.toggle('off',!ready);
+  space.textContent=ready?('Свободно '+formatBytes(data.free)+' · Всего '+formatBytes(data.total)):'Проверьте хранилище';
+  card.classList.toggle('active',state.volume===volume);
+}
+function renderStats(data){
+  state.info=data;
+  showStats('sd',data.sd);
+  showStats('flash',data.flash);
+}
+function setVolume(volume){
+  if(volume!=='sd'&&volume!=='flash') return;
+  state.volume=volume;
+  $('sdTab').classList.toggle('active',volume==='sd');
+  $('flashTab').classList.toggle('active',volume==='flash');
+  $('sdCard').classList.toggle('active',volume==='sd');
+  $('flashCard').classList.toggle('active',volume==='flash');
+  refresh();
+}
+function updateSelection(){
+  const count=state.selected.size;
+  $('itemCount').textContent=count?('Выбрано: '+count):('Элементов: '+state.items.length);
+  $('copyBtn').disabled=count===0;
+  $('moveBtn').disabled=count===0;
+  $('deleteBtn').disabled=count===0;
+  $('selectBtn').textContent=state.items.length&&state.items.every(item=>state.selected.has(joinPath(currentPath(),item.name)))?'Снять выбор':'Выбрать всё';
+}
+function menuButton(menu,label,handler,danger){
+  const button=document.createElement('button');
+  button.type='button';button.textContent=label;
+  if(danger) button.style.color='#ff9da7';
+  button.addEventListener('click',()=>{menu.parentElement.open=false;handler();});
+  menu.appendChild(button);
+}
+function renderList(){
+  const root=$('fileList');
+  root.replaceChildren();
+  const query=$('search').value.trim().toLocaleLowerCase();
+  const items=state.items.filter(item=>item.name.toLocaleLowerCase().includes(query));
+  items.sort((a,b)=>(Number(b.dir)-Number(a.dir))||a.name.localeCompare(b.name,'ru'));
+  if(!items.length){
+    const empty=document.createElement('div');empty.className='empty';
+    empty.textContent=query?'Ничего не найдено':'Эта папка пока пуста';
+    root.appendChild(empty);updateSelection();return;
+  }
+  for(const item of items){
+    const path=joinPath(currentPath(),item.name);
+    const row=document.createElement('article');row.className='file-row';
+    const checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.className='check';
+    checkbox.checked=state.selected.has(path);checkbox.setAttribute('aria-label','Выбрать '+item.name);
+    checkbox.addEventListener('change',()=>{if(checkbox.checked)state.selected.add(path);else state.selected.delete(path);updateSelection();});
+    const icon=document.createElement('div');icon.className='file-icon'+(item.dir?' dir':'');icon.textContent=item.dir?'▰':'▤';
+    const main=document.createElement('div');main.className='file-main';
+    const name=document.createElement('button');name.type='button';name.className='file-name';name.textContent=item.name;name.title=item.name;
+    name.addEventListener('click',()=>item.dir?openFolder(path):download(path));
+    const meta=document.createElement('div');meta.className='file-meta';meta.textContent=item.dir?'Папка':formatBytes(item.size);
+    main.append(name,meta);
+    const details=document.createElement('details');details.className='actions';
+    const summary=document.createElement('summary');summary.textContent='⋯';summary.setAttribute('aria-label','Действия для '+item.name);
+    const menu=document.createElement('div');menu.className='menu';
+    if(item.dir) menuButton(menu,'Открыть папку',()=>openFolder(path));
+    else menuButton(menu,'Скачать файл',()=>download(path));
+    menuButton(menu,'Переименовать',()=>renameItem(path));
+    menuButton(menu,'Удалить',()=>deleteItem(path),true);
+    details.append(summary,menu);
+    row.append(checkbox,icon,main,details);root.appendChild(row);
+  }
+  updateSelection();
+}
+async function refresh(){
+  $('pathText').textContent=currentPath();
+  $('fileList').innerHTML='<div class="empty">Загрузка списка…</div>';
+  try{
+    const info=await request('/api/info');
+    renderStats(info);
+    const data=await request('/api/list?vol='+encodeURIComponent(state.volume)+'&p='+encodeURIComponent(currentPath()));
+    state.items=data.items||[];
+    state.selected=new Set(Array.from(state.selected).filter(path=>path.startsWith(currentPath()==='/'?'/':currentPath()+'/')));
+    renderList();
+    $('pathText').textContent=currentPath();
+    if(data.truncated) $('itemCount').textContent='Показаны первые '+state.items.length+' элементов';
+    if(state.info && !state.info[state.volume].ready) notify('Выбранное хранилище недоступно');
+  }catch(error){
+    $('fileList').innerHTML='<div class="empty">Не удалось загрузить список: '+escapeText(error.message)+'</div>';
+    $('itemCount').textContent='Нет данных';
+    notify(error.message);
+  }
+}
+function escapeText(value){
+  return String(value).replace(/[&<>"]/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
+}
+function openFolder(path){state.paths[state.volume]=path;state.selected.clear();refresh();}
+function goUp(){
+  const path=currentPath();
+  if(path==='/') return;
+  const parent=path.substring(0,path.lastIndexOf('/'))||'/';
+  state.paths[state.volume]=parent;state.selected.clear();refresh();
+}
+function download(path){window.location.href='/download?vol='+encodeURIComponent(state.volume)+'&p='+encodeURIComponent(path);}
+async function folder(){
+  const name=prompt('Название новой папки');
+  if(name===null||!name.trim()) return;
+  try{await post('/api/mkdir',{path:joinPath(currentPath(),name.trim())});notify('Папка создана');refresh();}
+  catch(error){notify(error.message);}
+}
+async function renameItem(path){
+  const old=basename(path);const next=prompt('Новое имя',old);
+  if(next===null||!next.trim()||next.trim()===old)return;
+  try{
+    await post('/api/rename',{from:path,name:next.trim()});
+    state.selected.delete(path);notify('Имя изменено');refresh();
+  }catch(error){notify(error.message);}
+}
+async function deleteItem(path){
+  if(!confirm('Удалить «'+basename(path)+'»? Папки должны быть пустыми.'))return;
+  try{await post('/api/delete',{path});state.selected.delete(path);notify('Удалено');refresh();}
+  catch(error){notify(error.message);}
+}
+async function deleteSelected(){
+  const paths=Array.from(state.selected);
+  if(!paths.length)return;
+  if(!confirm('Удалить выбранные элементы ('+paths.length+')? Папки должны быть пустыми.'))return;
+  try{
+    for(const path of paths) await post('/api/delete',{path});
+    state.selected.clear();notify('Выбранные элементы удалены');refresh();
+  }catch(error){notify(error.message);refresh();}
+}
+async function transferSelected(mode){
+  const paths=Array.from(state.selected);
+  if(!paths.length)return;
+  const targetVolume=state.volume==='sd'?'flash':'sd';
+  const storage=state.info&&state.info[targetVolume];
+  if(!storage||!storage.ready){notify('Целевое хранилище недоступно');return;}
+  const defaultDir=state.paths[targetVolume]||'/';
+  const targetDirRaw=prompt('Папка назначения в '+(targetVolume==='sd'?'microSD':'внутренней памяти')+':',''+defaultDir);
+  if(targetDirRaw===null)return;
+  let targetDir=targetDirRaw.trim()||'/';
+  if(!targetDir.startsWith('/'))targetDir='/'+targetDir;
+  try{
+    for(const source of paths){
+      await post('/api/transfer',{
+        fromVol:state.volume,toVol:targetVolume,from:source,
+        to:joinPath(targetDir,basename(source)),mode:mode
+      });
+    }
+    state.selected.clear();
+    notify(mode==='move'?'Перемещение завершено':'Копирование завершено');
+    refresh();
+  }catch(error){notify(error.message);refresh();}
+}
+function selectAll(){
+  const visible=state.items.filter(item=>item.name.toLocaleLowerCase().includes($('search').value.trim().toLocaleLowerCase()));
+  const allSelected=visible.length&&visible.every(item=>state.selected.has(joinPath(currentPath(),item.name)));
+  for(const item of visible){const path=joinPath(currentPath(),item.name);if(allSelected)state.selected.delete(path);else state.selected.add(path);}
+  renderList();
+}
+function uploadFiles(files){
+  const list=Array.from(files||[]);
+  if(!list.length)return;
+  (async()=>{
+    for(let i=0;i<list.length;i++){
+      const file=list[i];$('uploadStatus').textContent='Загрузка '+(i+1)+'/'+list.length+': '+file.name;
+      try{
+        await new Promise((resolve,reject)=>{
+          const form=new FormData();form.append('file',file,file.name);
+          const xhr=new XMLHttpRequest();
+          xhr.open('POST','/upload?vol='+encodeURIComponent(state.volume)+'&dir='+encodeURIComponent(currentPath()));
+          xhr.upload.onprogress=event=>{
+            if(event.lengthComputable)$('progressBar').style.width=Math.round(event.loaded/event.total*100)+'%';
+          };
+          xhr.onload=()=>{
+            let data={};
+            try{data=JSON.parse(xhr.responseText);}catch(_){}
+            if(xhr.status>=200&&xhr.status<300&&data.ok!==false)resolve();
+            else reject(new Error(data.error||('Ошибка загрузки: HTTP '+xhr.status)));
+          };
+          xhr.onerror=()=>reject(new Error('Связь с устройством прервана'));
+          xhr.send(form);
+        });
+      }catch(error){notify(error.message);break;}
+    }
+    $('fileInput').value='';$('progressBar').style.width='0';$('uploadStatus').textContent='';
+    refresh();
+  })();
+}
+$('refreshBtn').addEventListener('click',refresh);
+$('sdCard').addEventListener('click',()=>setVolume('sd'));
+$('flashCard').addEventListener('click',()=>setVolume('flash'));
+$('sdTab').addEventListener('click',()=>setVolume('sd'));
+$('flashTab').addEventListener('click',()=>setVolume('flash'));
+$('upBtn').addEventListener('click',goUp);
+$('folderBtn').addEventListener('click',folder);
+$('uploadBtn').addEventListener('click',()=>$('fileInput').click());
+$('fileInput').addEventListener('change',event=>uploadFiles(event.target.files));
+$('search').addEventListener('input',renderList);
+$('selectBtn').addEventListener('click',selectAll);
+$('deleteBtn').addEventListener('click',deleteSelected);
+$('copyBtn').addEventListener('click',()=>transferSelected('copy'));
+$('moveBtn').addEventListener('click',()=>transferSelected('move'));
+const drop=$('dropZone');
+drop.addEventListener('dragover',event=>{event.preventDefault();drop.classList.add('drag');});
+drop.addEventListener('dragleave',()=>drop.classList.remove('drag'));
+drop.addEventListener('drop',event=>{event.preventDefault();drop.classList.remove('drag');uploadFiles(event.dataTransfer.files);});
+document.addEventListener('click',event=>{
+  document.querySelectorAll('details.actions[open]').forEach(node=>{if(!node.contains(event.target))node.open=false;});
+});
+refresh();
+})();
+</script>
+</body>
+</html>
+)HTML";
+
+String jsonEscape(const String &value) {
+  String out;
+  out.reserve(value.length() + 8);
+  for (size_t i = 0; i < value.length(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(value[i]);
+    switch (c) {
+      case '"': out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\b': out += "\\b"; break;
+      case '\f': out += "\\f"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
+      default:
+        if (c < 0x20) out += ' ';
+        else out += static_cast<char>(c);
+        break;
+    }
+  }
+  return out;
+}
+
+String number64(uint64_t value) {
+  char buffer[24];
+  snprintf(buffer, sizeof(buffer), "%llu", static_cast<unsigned long long>(value));
+  return String(buffer);
+}
+
+String baseName(const String &path) {
+  const int slash = path.lastIndexOf('/');
+  return slash >= 0 ? path.substring(slash + 1) : path;
+}
+
+String parentPath(const String &path) {
+  const int slash = path.lastIndexOf('/');
+  if (slash <= 0) return "/";
+  return path.substring(0, slash);
+}
+
+String normalizePath(String raw) {
+  raw.replace('\\', '/');
+  raw.trim();
+  if (!raw.length()) return "/";
+  if (!raw.startsWith("/")) raw = "/" + raw;
+
+  String result = "/";
+  int start = 1;
+  while (start <= raw.length()) {
+    int end = raw.indexOf('/', start);
+    if (end < 0) end = raw.length();
+    String part = raw.substring(start, end);
+    if (part == "." || part == "..") return "";
+    for (size_t i = 0; i < part.length(); ++i) {
+      if (static_cast<unsigned char>(part[i]) < 0x20) return "";
+    }
+    if (part.length() > 255) return "";
+    if (part.length()) {
+      if (result.length() > 1) result += "/";
+      result += part;
+    }
+    start = end + 1;
+  }
+  return result;
+}
+
+String normalizeName(String name) {
+  name.replace('\\', '/');
+  name.trim();
+  if (!name.length() || name == "." || name == ".." || name.indexOf('/') >= 0) return "";
+  if (name.length() > 180) return "";
+  for (size_t i = 0; i < name.length(); ++i) {
+    if (static_cast<unsigned char>(name[i]) < 0x20) return "";
+  }
+  return name;
+}
+
+bool sdAvailable() {
+  return sdMounted && SD.cardType() != CARD_NONE;
+}
+
+FS *volumeFS(const String &volume) {
+  if (volume == "flash") return flashMounted ? static_cast<FS *>(&LittleFS) : nullptr;
+  if (volume == "sd") return sdAvailable() ? static_cast<FS *>(&SD) : nullptr;
+  return nullptr;
+}
+
+bool isDirectory(FS *fs, const String &path) {
+  if (!fs) return false;
+  File file = fs->open(path);
+  const bool result = file && file.isDirectory();
+  if (file) file.close();
+  return result;
+}
+
+bool parentExists(FS *fs, const String &path) {
+  return isDirectory(fs, parentPath(path));
+}
+
+void sendError(int status, const String &message) {
+  server.send(status, "application/json; charset=utf-8",
+              "{\"ok\":false,\"error\":\"" + jsonEscape(message) + "\"}");
+}
+
+String storageStats(FS *fs, uint64_t total, uint64_t used) {
+  if (!fs) return "{\"ready\":false,\"total\":0,\"used\":0,\"free\":0}";
+  const uint64_t freeBytes = total > used ? total - used : 0;
+  return "{\"ready\":true,\"total\":" + number64(total) +
+         ",\"used\":" + number64(used) +
+         ",\"free\":" + number64(freeBytes) + "}";
+}
+
+void handleInfo() {
+  const bool sdOK = sdAvailable();
+  const uint64_t sdTotal = sdOK ? SD.totalBytes() : 0;
+  const uint64_t sdUsed = sdOK ? SD.usedBytes() : 0;
+  const uint64_t flashTotal = flashMounted ? LittleFS.totalBytes() : 0;
+  const uint64_t flashUsed = flashMounted ? LittleFS.usedBytes() : 0;
+
+  String response = "{\"ok\":true,\"sd\":" +
+    storageStats(sdOK ? static_cast<FS *>(&SD) : nullptr, sdTotal, sdUsed) +
+    ",\"flash\":" +
+    storageStats(flashMounted ? static_cast<FS *>(&LittleFS) : nullptr, flashTotal, flashUsed) +
+    ",\"ssid\":\"" + String(AP_SSID) + "\",\"ip\":\"" + WiFi.softAPIP().toString() + "\"}";
+  server.send(200, "application/json; charset=utf-8", response);
+}
+
+void handleList() {
+  FS *fs = volumeFS(server.arg("vol"));
+  if (!fs) return sendError(503, "Хранилище недоступно. Проверьте подключение и карту.");
+
+  const String path = normalizePath(server.arg("p"));
+  if (!path.length()) return sendError(400, "Некорректный путь.");
+
+  File directory = fs->open(path);
+  if (!directory || !directory.isDirectory()) {
+    if (directory) directory.close();
+    return sendError(404, "Папка не найдена.");
+  }
+
+  String response;
+  response.reserve(9000);
+  response = "{\"ok\":true,\"items\":[";
+  bool first = true;
+  uint16_t count = 0;
+  bool truncated = false;
+
+  File entry = directory.openNextFile();
+  while (entry) {
+    if (count >= MAX_LIST_ITEMS) {
+      truncated = true;
+      entry.close();
+      break;
+    }
+    const String name = baseName(String(entry.name()));
+    if (name.length()) {
+      if (!first) response += ",";
+      first = false;
+      response += "{\"name\":\"" + jsonEscape(name) + "\",\"dir\":";
+      response += entry.isDirectory() ? "true" : "false";
+      response += ",\"size\":" + number64(entry.size()) + "}";
+      ++count;
+    }
+    entry.close();
+    entry = directory.openNextFile();
+    yield();
+  }
+  directory.close();
+
+  response += "],\"truncated\":";
+  response += truncated ? "true}" : "false}";
+  server.send(200, "application/json; charset=utf-8", response);
+}
+
+void handleMakeDirectory() {
+  FS *fs = volumeFS(server.arg("vol"));
+  if (!fs) return sendError(503, "Хранилище недоступно.");
+  const String path = normalizePath(server.arg("path"));
+  if (!path.length() || path == "/") return sendError(400, "Некорректное имя папки.");
+  if (!parentExists(fs, path)) return sendError(404, "Родительская папка не найдена.");
+  if (fs->exists(path)) return sendError(409, "Элемент с таким именем уже существует.");
+  if (!fs->mkdir(path)) return sendError(500, "Не удалось создать папку.");
+  server.send(200, "application/json", "{\"ok\":true}");
+}
+
+void handleRename() {
+  FS *fs = volumeFS(server.arg("vol"));
+  if (!fs) return sendError(503, "Хранилище недоступно.");
+  const String from = normalizePath(server.arg("from"));
+  const String name = normalizeName(server.arg("name"));
+  if (!from.length() || from == "/" || !name.length()) {
+    return sendError(400, "Некорректный путь или имя.");
+  }
+  const String to = parentPath(from) == "/" ? "/" + name : parentPath(from) + "/" + name;
+  if (!fs->exists(from)) return sendError(404, "Исходный элемент не найден.");
+  if (fs->exists(to)) return sendError(409, "Элемент с таким именем уже существует.");
+  if (!fs->rename(from, to)) return sendError(500, "Не удалось переименовать элемент.");
+  server.send(200, "application/json", "{\"ok\":true}");
+}
+
+void handleDelete() {
+  FS *fs = volumeFS(server.arg("vol"));
+  if (!fs) return sendError(503, "Хранилище недоступно.");
+  const String path = normalizePath(server.arg("path"));
+  if (!path.length() || path == "/") return sendError(400, "Корень хранилища удалять нельзя.");
+
+  File entry = fs->open(path);
+  if (!entry) return sendError(404, "Элемент не найден.");
+  const bool directory = entry.isDirectory();
+  entry.close();
+
+  if (directory) return sendError(409, "Сначала удалите содержимое папки.");
+  if (!fs->remove(path)) return sendError(500, "Не удалось удалить файл.");
+  server.send(200, "application/json", "{\"ok\":true}");
+}
+
+void handleDownload() {
+  FS *fs = volumeFS(server.arg("vol"));
+  if (!fs) return server.send(503, "text/plain; charset=utf-8", "Хранилище недоступно.");
+  const String path = normalizePath(server.arg("p"));
+  if (!path.length() || path == "/") {
+    return server.send(400, "text/plain; charset=utf-8", "Некорректный путь.");
+  }
+
+  File file = fs->open(path, FILE_READ);
+  if (!file || file.isDirectory()) {
+    if (file) file.close();
+    return server.send(404, "text/plain; charset=utf-8", "Файл не найден.");
+  }
+
+  String filename = baseName(path);
+  filename.replace("\"", "_");
+  filename.replace("\r", "_");
+  filename.replace("\n", "_");
+  filename.replace("\\", "_");
+  server.sendHeader("Content-Disposition", "attachment; filename=\"" + filename + "\"");
+  server.sendHeader("Cache-Control", "no-store");
+  server.streamFile(file, "application/octet-stream");
+  file.close();
+}
+
+bool removeRecursive(FS *fs, const String &path, uint8_t depth) {
+  if (!fs || depth > MAX_TREE_DEPTH || path == "/") return false;
+  File entry = fs->open(path);
+  if (!entry) return false;
+
+  if (!entry.isDirectory()) {
+    entry.close();
+    return fs->remove(path);
+  }
+
+  File child = entry.openNextFile();
+  while (child) {
+    const String childPath = path == "/" ? "/" + baseName(String(child.name()))
+                                         : path + "/" + baseName(String(child.name()));
+    child.close();
+    if (!removeRecursive(fs, childPath, depth + 1)) {
+      entry.close();
+      return false;
+    }
+    child = entry.openNextFile();
+    yield();
+  }
+  entry.close();
+  return fs->rmdir(path);
+}
+
+bool copyRecursive(FS *sourceFS, FS *targetFS, const String &sourcePath,
+                   const String &targetPath, uint8_t depth, uint16_t &itemsCopied) {
+  if (!sourceFS || !targetFS || depth > MAX_TREE_DEPTH ||
+      ++itemsCopied > MAX_TRANSFER_ITEMS) return false;
+
+  File source = sourceFS->open(sourcePath, FILE_READ);
+  if (!source) return false;
+  const bool directory = source.isDirectory();
+
+  if (directory) {
+    source.close();
+    if (!targetFS->mkdir(targetPath)) return false;
+    File folder = sourceFS->open(sourcePath);
+    if (!folder || !folder.isDirectory()) {
+      if (folder) folder.close();
+      return false;
+    }
+
+    File child = folder.openNextFile();
+    while (child) {
+      const String name = baseName(String(child.name()));
+      child.close();
+      if (!name.length() ||
+          !copyRecursive(sourceFS, targetFS,
+                         sourcePath == "/" ? "/" + name : sourcePath + "/" + name,
+                         targetPath == "/" ? "/" + name : targetPath + "/" + name,
+                         depth + 1, itemsCopied)) {
+        folder.close();
+        return false;
+      }
+      child = folder.openNextFile();
+      yield();
+    }
+    folder.close();
+    return true;
+  }
+
+  File target = targetFS->open(targetPath, FILE_WRITE);
+  if (!target) {
+    source.close();
+    return false;
+  }
+
+  bool ok = true;
+  while (true) {
+    const size_t readBytes = source.read(transferBuffer, sizeof(transferBuffer));
+    if (!readBytes) break;
+    const size_t written = target.write(transferBuffer, readBytes);
+    if (written != readBytes) {
+      ok = false;
+      break;
+    }
+    yield();
+  }
+  target.flush();
+  target.close();
+  source.close();
+  return ok;
+}
+
+void handleTransfer() {
+  const String sourceVolume = server.arg("fromVol");
+  const String targetVolume = server.arg("toVol");
+  if (sourceVolume == targetVolume) return sendError(400, "Выберите другое хранилище.");
+  FS *sourceFS = volumeFS(sourceVolume);
+  FS *targetFS = volumeFS(targetVolume);
+  if (!sourceFS || !targetFS) return sendError(503, "Одно из хранилищ недоступно.");
+
+  const String sourcePath = normalizePath(server.arg("from"));
+  const String targetPath = normalizePath(server.arg("to"));
+  const String mode = server.arg("mode");
+  if (!sourcePath.length() || sourcePath == "/" ||
+      !targetPath.length() || targetPath == "/") {
+    return sendError(400, "Некорректный путь передачи.");
+  }
+  if (!sourceFS->exists(sourcePath)) return sendError(404, "Исходный элемент не найден.");
+  if (!parentExists(targetFS, targetPath)) return sendError(404, "Папка назначения не найдена.");
+  if (targetFS->exists(targetPath)) return sendError(409, "В папке назначения уже есть такой элемент.");
+
+  uint16_t itemsCopied = 0;
+  const bool copied = copyRecursive(sourceFS, targetFS, sourcePath, targetPath, 0, itemsCopied);
+  if (!copied) {
+    removeRecursive(targetFS, targetPath, 0);
+    return sendError(500, "Копирование не завершено. Проверьте свободное место и файловую систему.");
+  }
+
+  if (mode == "move" && !removeRecursive(sourceFS, sourcePath, 0)) {
+    return sendError(500, "Копия создана, но исходный элемент не удалось удалить.");
+  }
+
+  server.send(200, "application/json",
+              String("{\"ok\":true,\"items\":") + String(itemsCopied) + "}");
+}
+
+void handleUploadStream() {
+  HTTPUpload &upload = server.upload();
+
+  if (upload.status == UPLOAD_FILE_START) {
+    if (uploadFile) uploadFile.close();
+    uploadFS = nullptr;
+    uploadTarget = "";
+    uploadFailed = false;
+    uploadError = "";
+
+    uploadFS = volumeFS(server.arg("vol"));
+    const String directory = normalizePath(server.arg("dir"));
+    const String filename = normalizeName(String(upload.filename));
+
+    if (!uploadFS) {
+      uploadFailed = true;
+      uploadError = "Хранилище недоступно.";
+      return;
+    }
+    if (!directory.length() || !isDirectory(uploadFS, directory) || !filename.length()) {
+      uploadFailed = true;
+      uploadError = "Папка назначения или имя файла некорректны.";
+      return;
+    }
+
+    uploadTarget = directory == "/" ? "/" + filename : directory + "/" + filename;
+    if (uploadFS->exists(uploadTarget)) {
+      uploadFailed = true;
+      uploadError = "Файл с таким именем уже существует. Переименуйте файл перед загрузкой.";
+      return;
+    }
+    uploadFile = uploadFS->open(uploadTarget, FILE_WRITE);
+    if (!uploadFile) {
+      uploadFailed = true;
+      uploadError = "Не удалось создать файл. Проверьте свободное место.";
+    }
+  } else if (upload.status == UPLOAD_FILE_WRITE) {
+    if (!uploadFailed && uploadFile) {
+      const size_t written = uploadFile.write(upload.buf, upload.currentSize);
+      if (written != upload.currentSize) {
+        uploadFailed = true;
+        uploadError = "Ошибка записи. Возможно, закончилось место.";
+      }
+    }
+  } else if (upload.status == UPLOAD_FILE_END) {
+    if (uploadFile) {
+      uploadFile.flush();
+      uploadFile.close();
+    }
+    if (uploadFailed && uploadFS && uploadTarget.length()) uploadFS->remove(uploadTarget);
+  } else if (upload.status == UPLOAD_FILE_ABORTED) {
+    if (uploadFile) uploadFile.close();
+    if (uploadFS && uploadTarget.length()) uploadFS->remove(uploadTarget);
+    uploadFailed = true;
+    if (!uploadError.length()) uploadError = "Загрузка отменена.";
+  }
+}
+
+void handleUploadDone() {
+  if (uploadFailed) {
+    sendError(500, uploadError.length() ? uploadError : "Загрузка не удалась.");
+  } else {
+    server.send(200, "application/json", "{\"ok\":true}");
+  }
+  uploadFS = nullptr;
+  uploadTarget = "";
+  uploadFailed = false;
+  uploadError = "";
+}
+
+void drawDeviceScreen() {
+  M5.Display.setRotation(1);
+  M5.Display.setBrightness(170);
+  M5.Display.setTextSize(1);
+  M5.Display.setTextWrap(false);
+  const int width = M5.Display.width();
+  const int height = M5.Display.height();
+
+  const uint16_t background = 0x0861;
+  const uint16_t panel = 0x10A3;
+  const uint16_t accent = 0x5F5B;
+  const uint16_t foreground = 0xFFFF;
+  const uint16_t muted = 0xBDF7;
+  const uint16_t good = 0x5F6D;
+  const uint16_t bad = 0xF986;
+
+  M5.Display.fillScreen(background);
+  M5.Display.fillRoundRect(5, 5, width - 10, height - 10, 8, panel);
+  M5.Display.setTextColor(accent, panel);
+  M5.Display.setCursor(12, 10);
+  M5.Display.print("STICK S3");
+  M5.Display.setTextColor(foreground, panel);
+  M5.Display.setCursor(86, 10);
+  M5.Display.print("FILE MANAGER");
+  M5.Display.drawFastHLine(12, 26, width - 24, 0x3A58);
+
+  M5.Display.setTextColor(muted, panel);
+  M5.Display.setCursor(12, 34);
+  M5.Display.print("WI-FI");
+  M5.Display.setTextColor(foreground, panel);
+  M5.Display.setCursor(57, 34);
+  M5.Display.print(AP_SSID);
+
+  M5.Display.setTextColor(muted, panel);
+  M5.Display.setCursor(12, 51);
+  M5.Display.print("PASS");
+  M5.Display.setTextColor(foreground, panel);
+  M5.Display.setCursor(57, 51);
+  M5.Display.print(wifiPassword);
+
+  M5.Display.setTextColor(accent, panel);
+  M5.Display.setCursor(12, 68);
+  M5.Display.print("OPEN  192.168.4.1");
+
+  M5.Display.fillRoundRect(12, 87, 94, 19, 5, sdAvailable() ? 0x1D66 : 0x6228);
+  M5.Display.fillRoundRect(112, 87, 116, 19, 5, flashMounted ? 0x1D66 : 0x6228);
+  M5.Display.setTextColor(sdAvailable() ? good : bad, sdAvailable() ? 0x1D66 : 0x6228);
+  M5.Display.setCursor(18, 93);
+  M5.Display.print(sdAvailable() ? "SD  READY" : "SD  OFF");
+  M5.Display.setTextColor(flashMounted ? good : bad, flashMounted ? 0x1D66 : 0x6228);
+  M5.Display.setCursor(119, 93);
+  M5.Display.print(flashMounted ? "FLASH  READY" : "FLASH  OFF");
+
+  M5.Display.setTextColor(muted, panel);
+  M5.Display.setCursor(12, height - 18);
+  M5.Display.print("A: retry SD       B: restart");
+}
+
+void setupServer() {
+  server.on("/", HTTP_GET, []() {
+    server.send_P(200, "text/html; charset=utf-8", INDEX_HTML);
+  });
+  server.on("/api/info", HTTP_GET, handleInfo);
+  server.on("/api/list", HTTP_GET, handleList);
+  server.on("/api/mkdir", HTTP_POST, handleMakeDirectory);
+  server.on("/api/rename", HTTP_POST, handleRename);
+  server.on("/api/delete", HTTP_POST, handleDelete);
+  server.on("/api/transfer", HTTP_POST, handleTransfer);
+  server.on("/download", HTTP_GET, handleDownload);
+  server.on("/upload", HTTP_POST, handleUploadDone, handleUploadStream);
+  server.onNotFound([]() {
+    server.send(404, "text/plain; charset=utf-8", "Not found");
+  });
+  server.begin();
+}
+}  // namespace
+
+void setup() {
+  auto config = M5.config();
+  M5.begin(config);
+  M5.Display.setRotation(1);
+
+  preferences.begin("stick-files", false);
+  wifiPassword = preferences.getString("password", "");
+  if (wifiPassword.length() < 8) {
+    char passwordBuffer[16];
+    snprintf(passwordBuffer, sizeof(passwordBuffer), "S3-%08lX",
+             static_cast<unsigned long>(esp_random()));
+    wifiPassword = passwordBuffer;
+    preferences.putString("password", wifiPassword);
+  }
+
+  sdSPI.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
+  sdMounted = SD.begin(SD_CS, sdSPI, SD_SPI_HZ);
+
+  // Do not auto-format on mount failure: preserve any existing user files.
+  flashMounted = LittleFS.begin(false);
+
+  WiFi.mode(WIFI_AP);
+  WiFi.setSleep(false);
+  WiFi.softAP(AP_SSID, wifiPassword.c_str(), 6, false, 2);
+
+  setupServer();
+  drawDeviceScreen();
+}
+
+void loop() {
+  M5.update();
+
+  if (M5.BtnA.wasPressed()) {
+    sdMounted = SD.begin(SD_CS, sdSPI, SD_SPI_HZ);
+    drawDeviceScreen();
+  }
+  if (M5.BtnB.wasPressed()) {
+    ESP.restart();
+  }
+
+  server.handleClient();
+  delay(2);
+}
