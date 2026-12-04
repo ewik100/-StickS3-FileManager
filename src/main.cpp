@@ -276,6 +276,27 @@ button,.tab,.storage,.file-row,.crumb{ -webkit-tap-highlight-color:transparent }
  .ip-pill{font-size:10px;padding:6px 8px}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
+/* Refined visual hierarchy and touch targets */
+:root{--accent:#65d9c1;--accent-soft:#65d9c11c;--line:#2b405b;--panel:#121f32}
+.top{box-shadow:0 8px 28px #02071155}
+.logo{border-radius:13px;letter-spacing:-.08em}
+.storage{position:relative;overflow:hidden}
+.storage::after{content:"";position:absolute;inset:auto -24px -46px auto;width:110px;height:110px;border-radius:50%;background:var(--glow);pointer-events:none}
+.storage.active{background:linear-gradient(145deg,#193c43,#122438);border-color:#65d9c188}
+.metric{transition:border-color .16s ease,background .16s ease}
+.metric:focus-within,.metric:hover{border-color:#45617e;background:#14243a}
+.btn:focus-visible,.tab:focus-visible,.storage:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.file-row.selected{background:linear-gradient(90deg,#17413eaa,#17304788);box-shadow:inset 3px 0 #65d9c1}
+.file-row.selected .file-name{color:#b8ffed}
+.file-row .check{width:19px;height:19px}
+.empty{min-height:110px;display:grid;place-items:center}
+.drop{transition:border-color .18s,background .18s}
+.drop.drag{border-style:solid;box-shadow:inset 0 0 0 1px var(--accent),0 0 22px #65d9c122}
+@media(max-width:600px){
+ .file-row{min-height:70px}
+ .btn,.tab,.up{min-height:42px}
+ .actions summary{width:38px;height:38px}
+}
 </style>
 </head>
 <body>
@@ -327,7 +348,8 @@ button,.tab,.storage,.file-row,.crumb{ -webkit-tap-highlight-color:transparent }
     <div class="tool-row secondary-row">
       <label class="control-label"><span>Показывать</span><select id="filterSelect"><option value="all">Всё</option><option value="files">Только файлы</option><option value="folders">Только папки</option></select></label>
       <label class="control-label"><span>Сортировка</span><select id="sortSelect"><option value="name">По имени</option><option value="size">По размеру</option><option value="type">По типу</option></select></label>
-      <button class="btn subtle" id="sortDirectionBtn" type="button" aria-label="Изменить направление сортировки">↑ А–Я</button>\n      <button class="btn subtle view-toggle" id="viewBtn" type="button" aria-pressed="false">▦ Карточки</button>
+      <button class="btn subtle" id="sortDirectionBtn" type="button" aria-label="Изменить направление сортировки">↑ А–Я</button>
+      <button class="btn subtle view-toggle" id="viewBtn" type="button" aria-pressed="false">▦ Карточки</button>
     </div>
   </section>
 
@@ -562,7 +584,7 @@ function renderList(){
     const row=document.createElement('article');row.className='file-row'+(state.selected.has(path)?' selected':'');
     const checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.className='check';
     checkbox.checked=state.selected.has(path);checkbox.setAttribute('aria-label','Выбрать '+item.name);
-    checkbox.addEventListener('change',()=>{if(checkbox.checked)state.selected.add(path);else state.selected.delete(path);updateSelection();});
+    checkbox.addEventListener('change',()=>{if(checkbox.checked)state.selected.add(path);else state.selected.delete(path);row.classList.toggle('selected',checkbox.checked);updateSelection();});
     const kind=fileKind(item.name,item.dir);
     const icon=document.createElement('div');icon.className='file-icon kind-'+kind.kind;icon.textContent=kind.label;
     const main=document.createElement('div');main.className='file-main';
@@ -723,9 +745,14 @@ async function transferSelected(mode){
 }
 function selectAll(){
   const visible=visibleItems();
-  const allSelected=visible.length&&visible.every(item=>state.selected.has(joinPath(currentPath(),item.name)));
-  for(const item of visible){const path=joinPath(currentPath(),item.name);if(allSelected)state.selected.delete(path);else state.selected.add(path);}
+  if(!visible.length)return;
+  const allSelected=visible.every(item=>state.selected.has(joinPath(currentPath(),item.name)));
+  for(const item of visible){
+    const path=joinPath(currentPath(),item.name);
+    if(allSelected)state.selected.delete(path);else state.selected.add(path);
+  }
   renderList();
+  notify(allSelected?'Выбор текущего списка снят':'Выбраны все видимые элементы');
 }
 function uploadFiles(files){
   const list=Array.from(files||[]);
@@ -815,9 +842,17 @@ $('moveBtn').addEventListener('click',()=>transferSelected('move'));
 $('previewClose').addEventListener('click',closePreview);
 $('preview').addEventListener('click',event=>{if(event.target===$('preview'))closePreview();});
 document.addEventListener('keydown',event=>{
-  if(event.key==='Escape')closePreview();
-  if(event.key==='/'&&!event.ctrlKey&&!event.metaKey&&!['INPUT','TEXTAREA'].includes(document.activeElement.tagName)){
-    event.preventDefault();$('search').focus();
+  const tag=(document.activeElement&&document.activeElement.tagName)||'';
+  const editing=['INPUT','TEXTAREA','SELECT'].includes(tag)||document.activeElement?.isContentEditable;
+  if(event.key==='Escape'){closePreview();return;}
+  if(event.key==='/'&&!event.ctrlKey&&!event.metaKey&&!editing){
+    event.preventDefault();$('search').focus();return;
+  }
+  if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='a'&&!editing){
+    event.preventDefault();selectAll();return;
+  }
+  if((event.key==='Delete'||event.key==='Backspace')&&!editing&&state.selected.size){
+    event.preventDefault();deleteSelected();return;
   }
 });
 const drop=$('dropZone');
