@@ -679,9 +679,12 @@ async function loadMore(){
     state.nextOffset=Number(data.nextOffset)||state.items.length;
     state.hasMore=!!data.hasMore;
     renderList();
-  }catch(error){notify(error.message);}
+  }catch(error){
+    state.hasMore=false;$('pagination').hidden=true;
+    notify('Не удалось загрузить следующую часть списка: '+error.message);
+  }
   finally{
-    if(ticket===refreshSerial){state.loadingMore=false;maybeLoadMore();}
+    if(ticket===refreshSerial){state.loadingMore=false;if(state.hasMore)maybeLoadMore();}
   }
 }
 function maybeLoadMore(){
