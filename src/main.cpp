@@ -303,6 +303,7 @@ h1{font-size:clamp(23px,4vw,31px);line-height:1.12;letter-spacing:-.035em;margin
     <span id="itemCount">Загрузка списка…</span>
     <div class="selection-actions">
       <button class="btn zip" id="zipBtn" type="button" disabled>⇩ Скачать ZIP</button>
+      <button class="btn subtle" id="clearSelectionBtn" type="button" disabled>× Снять выбор</button>
       <button class="btn subtle" id="copyBtn" type="button" disabled>⇄ Копировать</button>
       <button class="btn subtle" id="moveBtn" type="button" disabled>↗ Переместить</button>
       <button class="btn danger" id="deleteBtn" type="button" disabled>Удалить</button>
@@ -437,6 +438,7 @@ function updateSelection(){
   $('itemCount').textContent=count?('Выбрано: '+count):('Элементов: '+state.items.length+(state.hasMore?'+':''));
   $('metricSelected').textContent=String(count);
   $('zipBtn').disabled=count===0;
+  $('clearSelectionBtn').disabled=count===0;
   $('copyBtn').disabled=count===0;
   $('moveBtn').disabled=count===0;
   $('deleteBtn').disabled=count===0;
@@ -722,6 +724,9 @@ $('viewBtn').addEventListener('click',()=>{
 $('loadMoreBtn').addEventListener('click',loadMore);
 $('selectBtn').addEventListener('click',selectAll);
 $('deleteBtn').addEventListener('click',deleteSelected);
+$('clearSelectionBtn').addEventListener('click',()=>{
+  state.selected.clear();renderList();notify('Выбор очищен');
+});
 $('zipBtn').addEventListener('click',downloadZipSelected);
 $('copyBtn').addEventListener('click',()=>transferSelected('copy'));
 $('moveBtn').addEventListener('click',()=>transferSelected('move'));
