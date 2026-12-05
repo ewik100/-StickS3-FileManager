@@ -57,7 +57,7 @@ The access point provides a wildcard DNS response to `192.168.4.1` and redirects
 3. Press **ZIP**. A ZIP archive is assembled on the device and downloaded to the phone; the browser should remain on the file manager page.
 4. Open the phone's **Downloads** folder to find `StickS3-files.zip`.
 
-Limits: at most 100 selected top-level items, 500 total ZIP entries and ZIP32 archive size limits. ZIP uses stored entries without compression, so the resulting archive is approximately the same size as its contents. Large folders take longer because each file is scanned to calculate its CRC before download. Keep the device powered and connected to its Wi-Fi network until the download finishes.
+Limits: at most 100 selected top-level items, 500 total ZIP entries and ZIP32 archive size limits. ZIP uses stored entries without compression, so the resulting archive is approximately the same size as its contents. Large folders take longer because each file is scanned to calculate its CRC before download and the checksum is verified again during transmission. ZIP data is written in bounded blocks to the phone connection; partial socket writes are retried and a disconnected client aborts the archive. Keep the device powered and connected to its Wi-Fi network until the download finishes.
 
 ## Build from source
 

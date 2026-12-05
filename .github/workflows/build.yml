@@ -37,6 +37,12 @@ jobs:
           match = re.search(r"<script>(.*?)</script>", source, re.S)
           if not match:
               raise SystemExit("Embedded browser script not found")
+          for forbidden in ("loadMoreBtn", "Загрузить ещё", "MAX_LIST_ITEMS", "state.hasMore", "pagination"):
+              if forbidden in source:
+                  raise SystemExit(f"Obsolete paginated-list code remains: {forbidden}")
+          for required in ("id=\"selectBtn\"", "id=\"invertSelectionBtn\"", "id=\"zipBtn\"", "zipOutputSent != archiveSize", "validateZipBlob"):
+              if required not in source:
+                  raise SystemExit(f"Required file-manager behavior missing: {required}")
           Path("/tmp/filehub-ui.js").write_text(match.group(1), encoding="utf-8")
           PY
           node --check /tmp/filehub-ui.js

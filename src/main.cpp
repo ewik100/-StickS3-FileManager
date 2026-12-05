@@ -1349,13 +1349,49 @@ bool collectZipEntries(FS *fs,const String &path,const String &zipName,uint8_t d
     child=folder.openNextFile();yield();
   }folder.close();return ok;
 }
-void zipFlush() {
-  if (!zipOutputLength) return;
-  server.sendContent(reinterpret_cast<const char *>(zipOutputBuffer), zipOutputLength);
-  zipOutputLength = 0;
-  yield();
+void zipPut16(uint8_t *&out, uint16_t value) {
+  *out++ = static_cast<uint8_t>(value);
+  *out++ = static_cast<uint8_t>(value >> 8);
 }
-void zipWrite(const uint8_t *data, size_t length) {
+void zipPut32(uint8_t *&out, uint32_t value) {
+  *out++ = static_cast<uint8_t>(value);
+  *out++ = static_cast<uint8_t>(value >> 8);
+  *out++ = static_cast<uint8_t>(value >> 16);
+  *out++ = static_cast<uint8_t>(value >> 24);
+}
+
+uint64_t zipOutputSent = 0;
+
+void zipAbortDownload() {
+  zipOutputLength = 0;
+  server.client().stop();
+}
+
+bool zipFlush() {
+  if (!zipOutputLength) return true;
+  auto client = server.client();  // Core 2.0.17 returns WiFiClient by value.
+  size_t position = 0;
+  uint32_t lastProgress = millis();
+
+  while (position < zipOutputLength) {
+    if (!client.connected()) return false;
+    const size_t written = client.write(zipOutputBuffer + position, zipOutputLength - position);
+    if (written > 0) {
+      position += written;
+      zipOutputSent += written;
+      lastProgress = millis();
+      yield();
+    } else {
+      if (!client.connected() || millis() - lastProgress > 20000UL) return false;
+      delay(1);
+    }
+  }
+
+  zipOutputLength = 0;
+  return true;
+}
+
+bool zipWrite(const uint8_t *data, size_t length) {
   while (length) {
     const size_t available = sizeof(zipOutputBuffer) - zipOutputLength;
     const size_t part = length < available ? length : available;
@@ -1363,79 +1399,189 @@ void zipWrite(const uint8_t *data, size_t length) {
     zipOutputLength += part;
     data += part;
     length -= part;
-    if (zipOutputLength == sizeof(zipOutputBuffer)) zipFlush();
+    if (zipOutputLength == sizeof(zipOutputBuffer) && !zipFlush()) return false;
   }
+  return true;
 }
-void zipU16(uint16_t v){uint8_t b[2]={uint8_t(v),uint8_t(v>>8)};zipWrite(b,2);}
-void zipU32(uint32_t v){uint8_t b[4]={uint8_t(v),uint8_t(v>>8),uint8_t(v>>16),uint8_t(v>>24)};zipWrite(b,4);}
-void handleZip(){
-  FS *fs=volumeFS(server.arg("vol"));if(!fs)return sendError(503,"Хранилище недоступно.");
+
+bool zipWriteLocalHeader(const ZipEntry &entry) {
+  uint8_t header[270];
+  uint8_t *out = header;
+  zipPut32(out, 0x04034b50UL);
+  zipPut16(out, 20);
+  zipPut16(out, 0x0800);  // UTF-8 filenames.
+  zipPut16(out, 0);       // Stored, no compression.
+  zipPut16(out, 0);       // DOS time.
+  zipPut16(out, 0x0021);  // DOS date: 1980-01-01.
+  zipPut32(out, entry.crc);
+  zipPut32(out, entry.size);
+  zipPut32(out, entry.size);
+  zipPut16(out, static_cast<uint16_t>(entry.name.length()));
+  zipPut16(out, 0);
+  memcpy(out, entry.name.c_str(), entry.name.length());
+  out += entry.name.length();
+  return zipWrite(header, static_cast<size_t>(out - header));
+}
+
+bool zipWriteCentralHeader(const ZipEntry &entry) {
+  uint8_t header[286];
+  uint8_t *out = header;
+  zipPut32(out, 0x02014b50UL);
+  zipPut16(out, 20);  // Version made by.
+  zipPut16(out, 20);  // Version needed.
+  zipPut16(out, 0x0800);
+  zipPut16(out, 0);
+  zipPut16(out, 0);
+  zipPut16(out, 0x0021);
+  zipPut32(out, entry.crc);
+  zipPut32(out, entry.size);
+  zipPut32(out, entry.size);
+  zipPut16(out, static_cast<uint16_t>(entry.name.length()));
+  zipPut16(out, 0);   // Extra length.
+  zipPut16(out, 0);   // Comment length.
+  zipPut16(out, 0);   // Disk number.
+  zipPut16(out, 0);   // Internal attributes.
+  zipPut32(out, entry.directory ? 0x10UL : 0UL);
+  zipPut32(out, entry.offset);
+  memcpy(out, entry.name.c_str(), entry.name.length());
+  out += entry.name.length();
+  return zipWrite(header, static_cast<size_t>(out - header));
+}
+
+void handleZip() {
+  FS *fs = volumeFS(server.arg("vol"));
+  if (!fs) return sendError(503, "Хранилище недоступно.");
+
   std::vector<ZipEntry> entries;
-  auto addPath=[&](const String &raw)->bool{
-    String path=normalizePath(raw);if(!path.length()||path=="/")return false;
-    return collectZipEntries(fs,path,baseName(path),0,entries);
+  entries.reserve(32);
+  auto addPath = [&](const String &raw) -> bool {
+    const String path = normalizePath(raw);
+    if (!path.length() || path == "/") return false;
+    return collectZipEntries(fs, path, baseName(path), 0, entries);
   };
-  if(server.hasArg("paths")){
-    String paths=server.arg("paths");int start=0;uint16_t selected=0;
-    while(start<=paths.length()){
-      int end=paths.indexOf('\n',start);if(end<0)end=paths.length();
-      String raw=paths.substring(start,end);
-      if(raw.length()){if(++selected>MAX_ZIP_SELECTIONS)return sendError(413,"Выберите не более 100 элементов.");
-        if(!addPath(raw))return sendError(400,"Не удалось прочитать один из выбранных файлов или папок.");}
-      if(end==paths.length())break;start=end+1;
+
+  if (server.hasArg("paths")) {
+    const String paths = server.arg("paths");
+    int start = 0;
+    uint16_t selected = 0;
+    while (start <= paths.length()) {
+      int finish = paths.indexOf('\n', start);
+      if (finish < 0) finish = paths.length();
+      const String raw = paths.substring(start, finish);
+      if (raw.length()) {
+        if (++selected > MAX_ZIP_SELECTIONS) return sendError(413, "Выберите не более 100 элементов.");
+        if (!addPath(raw)) return sendError(400, "Не удалось прочитать один из выбранных файлов или папок.");
+      }
+      if (finish == paths.length()) break;
+      start = finish + 1;
     }
-  }else{
-    uint16_t selected=0;
-    for(int i=0;i<server.args();++i)if(server.argName(i)=="p"){
-      if(++selected>MAX_ZIP_SELECTIONS)return sendError(413,"Выберите не более 100 элементов.");
-      if(!addPath(server.arg(i)))return sendError(400,"Не удалось прочитать один из выбранных файлов или папок.");
+  } else {
+    uint16_t selected = 0;
+    for (int i = 0; i < server.args(); ++i) {
+      if (server.argName(i) == "p") {
+        if (++selected > MAX_ZIP_SELECTIONS) return sendError(413, "Выберите не более 100 элементов.");
+        if (!addPath(server.arg(i))) return sendError(400, "Не удалось прочитать один из выбранных файлов или папок.");
+      }
     }
   }
-  if(entries.empty())return sendError(400,"Не выбраны файлы.");
-  if(entries.size()>MAX_ZIP_ENTRIES)return sendError(413,"Слишком много файлов для ZIP.");
-  uint64_t archiveSize=22;
-  for(const auto &e:entries){
-    archiveSize+=static_cast<uint64_t>(e.size)+30ULL+e.name.length();
-    archiveSize+=46ULL+e.name.length();
-    if(archiveSize>0xFFFFFFFFULL)return sendError(413,"Архив превышает лимит ZIP32. Уменьшите выбор.");
+
+  if (entries.empty()) return sendError(400, "Не выбраны файлы.");
+  if (entries.size() > MAX_ZIP_ENTRIES) return sendError(413, "Слишком много файлов для ZIP.");
+
+  uint64_t archiveSize = 22;
+  for (const auto &entry : entries) {
+    archiveSize += static_cast<uint64_t>(entry.size) + 30ULL + entry.name.length();
+    archiveSize += 46ULL + entry.name.length();
+    if (archiveSize > 0xFFFFFFFFULL) return sendError(413, "Архив превышает лимит ZIP32. Уменьшите выбор.");
   }
-  // We precomputed the exact archive length. A fixed Content-Length avoids
-  // chunked transfer encoding, which is less reliable in some mobile browsers.
+
+  // Fixed Content-Length lets the browser detect a truncated archive.
   zipOutputLength = 0;
+  zipOutputSent = 0;
   server.setContentLength(static_cast<size_t>(archiveSize));
-  server.sendHeader("Content-Disposition","attachment; filename=\"StickS3-files.zip\"");
-  server.sendHeader("Cache-Control","no-store");
-  server.sendHeader("X-Content-Type-Options","nosniff");
-  server.send(200,"application/zip","");
-  uint32_t offset=0;uint8_t buffer[2048];
-  for(auto &e:entries){
-    e.offset=offset;zipU32(0x04034b50);zipU16(20);zipU16(0x0800);zipU16(0);zipU16(0);zipU16(0);
-    zipU32(e.crc);zipU32(e.size);zipU32(e.size);zipU16(uint16_t(e.name.length()));zipU16(0);
-    zipWrite(reinterpret_cast<const uint8_t*>(e.name.c_str()),e.name.length());offset+=30+e.name.length();
-    if(e.directory)continue;
-    File file=fs->open(e.path,FILE_READ);
-    if(!file||file.isDirectory()||file.size()!=e.size){if(file)file.close();return;}
-    uint32_t sent=0;
-    while(sent<e.size){
-      const uint32_t remaining=e.size-sent;
-      const size_t wanted=remaining>sizeof(buffer)?sizeof(buffer):static_cast<size_t>(remaining);
-      const size_t n=file.read(buffer,wanted);
-      if(!n){file.close();return;}
-      zipWrite(buffer,n);sent+=n;offset+=n;yield();
+  server.sendHeader("Content-Disposition", R"(attachment; filename="StickS3-files.zip")");
+  server.sendHeader("Cache-Control", "no-store");
+  server.sendHeader("X-Content-Type-Options", "nosniff");
+  server.send(200, "application/zip", "");
+
+  uint32_t offset = 0;
+  uint8_t buffer[2048];
+
+  for (auto &entry : entries) {
+    entry.offset = offset;
+    if (!zipWriteLocalHeader(entry)) {
+      zipAbortDownload();
+      return;
+    }
+    offset += 30 + entry.name.length();
+    if (entry.directory) continue;
+
+    File file = fs->open(entry.path, FILE_READ);
+    if (!file || file.isDirectory() || file.size() != entry.size) {
+      if (file) file.close();
+      zipAbortDownload();
+      return;
+    }
+
+    uint32_t sent = 0;
+    uint32_t crc = 0xFFFFFFFFUL;
+    while (sent < entry.size) {
+      const uint32_t remaining = entry.size - sent;
+      const size_t wanted = remaining > sizeof(buffer) ? sizeof(buffer) : static_cast<size_t>(remaining);
+      const size_t count = file.read(buffer, wanted);
+      if (!count) {
+        file.close();
+        zipAbortDownload();
+        return;
+      }
+      crc = crc32Update(crc, buffer, count);
+      if (!zipWrite(buffer, count)) {
+        file.close();
+        zipAbortDownload();
+        return;
+      }
+      sent += count;
+      offset += count;
+      yield();
     }
     file.close();
-    if(sent!=e.size)return;
+
+    if (sent != entry.size || (crc ^ 0xFFFFFFFFUL) != entry.crc) {
+      zipAbortDownload();
+      return;
+    }
   }
-  uint32_t centralOffset=offset;
-  for(const auto &e:entries){
-    zipU32(0x02014b50);zipU16(20);zipU16(20);zipU16(0x0800);zipU16(0);zipU16(0);zipU16(0);
-    zipU32(e.crc);zipU32(e.size);zipU32(e.size);zipU16(uint16_t(e.name.length()));zipU16(0);zipU16(0);
-    zipU16(0);zipU16(0);zipU32(0);zipU32(e.offset);zipWrite(reinterpret_cast<const uint8_t*>(e.name.c_str()),e.name.length());
-    offset+=46+e.name.length();
+
+  const uint32_t centralOffset = offset;
+  for (const auto &entry : entries) {
+    if (!zipWriteCentralHeader(entry)) {
+      zipAbortDownload();
+      return;
+    }
+    offset += 46 + entry.name.length();
   }
-  uint32_t centralSize=offset-centralOffset;zipU32(0x06054b50);zipU16(0);zipU16(0);
-  zipU16(uint16_t(entries.size()));zipU16(uint16_t(entries.size()));zipU32(centralSize);zipU32(centralOffset);zipU16(0);
-  zipFlush();
+
+  const uint32_t centralSize = offset - centralOffset;
+  uint8_t endRecord[22];
+  uint8_t *out = endRecord;
+  zipPut32(out, 0x06054b50UL);
+  zipPut16(out, 0);
+  zipPut16(out, 0);
+  zipPut16(out, static_cast<uint16_t>(entries.size()));
+  zipPut16(out, static_cast<uint16_t>(entries.size()));
+  zipPut32(out, centralSize);
+  zipPut32(out, centralOffset);
+  zipPut16(out, 0);
+  if (!zipWrite(endRecord, sizeof(endRecord))) {
+    zipAbortDownload();
+    return;
+  }
+  offset += sizeof(endRecord);
+
+  if (offset != archiveSize || !zipFlush() || zipOutputSent != archiveSize) {
+    zipAbortDownload();
+    return;
+  }
 }
 bool copyRecursive(FS *sourceFS, FS *targetFS, const String &sourcePath,
                    const String &targetPath, uint8_t depth, uint16_t &itemsCopied) {
