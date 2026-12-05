@@ -6,11 +6,11 @@ Wi-Fi file manager for **M5Stack StickS3**. The device starts a password-protect
 
 - Separate **microSD** and **internal LittleFS** storage.
 - Upload files from a phone, download files to the phone and preview supported text, image, audio, video and PDF files in the phone browser.
-- Export selected files and folders as one standard ZIP32 archive. Folder contents are included recursively; the download is validated before it is saved.
+- Export selected files and folders as one standard ZIP32 archive. Folder contents are included recursively; the browser checks the archive structure and recalculates CRC32 for every entry before saving it.
 - Create folders, rename, delete recursively and select multiple items.
 - Copy or move files and folders between microSD and internal flash with per-item results and destination-size verification.
 - Storage meters, file/folder counters, file-type badges, list/card layouts, sorting and file/folder filters.
-- Search within the current folder, including entries beyond the first 100; paginated loading for large folders.
+- Search within the current folder. Every real file and folder in the selected directory is returned in one response; the response is streamed in small chunks to avoid building a huge temporary JSON string on the device.
 - Multi-file upload queue with progress and a final success/error report.
 - Responsive mobile interface, clickable breadcrumbs and bulk actions.
 - Device status screen with Wi-Fi name/password, IP address and storage state.
@@ -30,7 +30,7 @@ This repository's release artifact `StickS3-FileHub.bin` is an **application bin
 3. In **M5Launcher**, select the BIN and launch/install it as an application. Do not use a full-firmware flash operation and do not write this application BIN to address `0x0`.
 4. The StickS3 display shows the Wi-Fi network name and password.
 5. Connect the phone to that Wi-Fi network. If Android reports that the network has no internet access, choose to stay connected; this is a local connection to the device.
-6. Open `http://192.168.4.1` in the phone browser.
+6. On some Android versions, a **Войти в сеть** / captive-portal notification may appear; opening it should redirect to the local file manager. If it does not appear, open `http://192.168.4.1` manually.
 7. Select **Внутренняя память** or **microSD**, then upload, download, preview or manage files.
 
 The password is generated once and saved in NVS, so it remains the same after a restart or application update that preserves NVS. Button A retries microSD initialization; button B restarts the firmware.
@@ -45,6 +45,10 @@ If the internal-memory card reports that its filesystem is not ready, tap the ca
 2. Wire the reader according to [docs/HARDWARE.md](docs/HARDWARE.md).
 3. Power on the device and check the microSD status.
 4. If the card is not detected, check the module's voltage requirements, ground, GPIO wiring and card formatting. Press button A to retry mounting.
+
+## Android captive-portal behavior
+
+The access point provides a wildcard DNS response to `192.168.4.1` and redirects unknown HTTP requests to the file manager. This is a best-effort implementation of the legacy captive-portal detection flow. Android decides independently whether to display **Войти в сеть**; the notification is not guaranteed on every Android version or device. The newer Captive Portal API uses DHCP option 114 and a valid HTTPS API endpoint; the ESP32 Arduino SoftAP configuration used here does not advertise that option. Manual access through `http://192.168.4.1` always remains available while connected to the device Wi-Fi.
 
 ## ZIP export
 
@@ -72,4 +76,6 @@ The application binary is generated at `.pio/build/sticks3/firmware.bin`. GitHub
 - Upload does not overwrite existing files; rename or delete the destination first.
 - ZIP is standard ZIP32 with no compression. ZIP64 is not supported.
 - Copy/move and ZIP operations are synchronous. Avoid removing the card, restarting the device or disconnecting Wi-Fi during an operation.
+- The complete listing is held by the phone browser after transfer. A directory with an exceptionally large number of entries can therefore require substantial memory on the phone even though the device streams the JSON response.
+- ZIP uses stored entries without compression. Before download is saved, the browser checks ZIP directory offsets, entry headers, content length and each entry's CRC32. Very large archives still require corresponding free memory in the phone browser because the current download flow uses a Blob.
 - CI verifies JavaScript syntax and compiles the firmware. Physical operation, external SD wiring and browser-specific download behavior still require a test on the actual StickS3 and phone.
