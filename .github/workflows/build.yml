@@ -55,7 +55,7 @@ jobs:
           cp README.md docs/HARDWARE.md release/
           printf "Build target: StickS3 / ESP32-S3\n" > release/BUILD-INFO.txt
           printf "Commit: %s\n" "$GITHUB_SHA" >> release/BUILD-INFO.txt
-          sha256sum release/StickS3-FileHub.bin > release/SHA256SUMS.txt
+          (cd release && sha256sum StickS3-FileHub.bin > SHA256SUMS.txt)
           cd release
           zip -r ../StickS3-FileHub-package.zip .
 
