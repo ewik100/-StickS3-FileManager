@@ -6,11 +6,11 @@ Wi-Fi file manager for **M5Stack StickS3**. The device starts a password-protect
 
 - Separate **microSD** and **internal LittleFS** storage.
 - Upload files from a phone, download files to the phone and preview supported text, image, audio, video and PDF files in the phone browser.
-- Export selected files and folders as one standard ZIP32 archive. Folder contents are included recursively; the browser checks the archive structure and recalculates CRC32 for every entry before saving it.
+- Export selected files/folders or the entire selected storage as one standard ZIP32 archive. Folder contents are included recursively. The device reads each file once, calculates CRC32 while streaming it, and writes ZIP data descriptors; the browser's native download manager saves the stream without holding a second full-size Blob in memory.
 - Create folders, rename, delete recursively and select multiple items.
 - Copy or move files and folders between microSD and internal flash with per-item results and destination-size verification.
 - Storage meters, file/folder counters, file-type badges, list/card layouts, sorting and file/folder filters.
-- Search within the current folder. Every real file and folder in the selected directory is returned in one response; the response is streamed in small chunks to avoid building a huge temporary JSON string on the device.
+- Search across the entire selected storage, recursively through all nested folders. Results include the exact path so files with identical names remain distinguishable. With an empty search, the current folder shows every real direct child; the response is streamed in small chunks.
 - Multi-file upload queue with progress and a final success/error report.
 - Responsive mobile interface, clickable breadcrumbs and bulk actions.
 - Device status screen with Wi-Fi name/password, IP address and storage state.
@@ -54,10 +54,10 @@ The access point provides a wildcard DNS response to `192.168.4.1` and redirects
 
 1. Open the storage that contains the files.
 2. Select the required files and/or folders using their checkboxes.
-3. Press **ZIP**. A ZIP archive is assembled on the device and downloaded to the phone; the browser should remain on the file manager page.
-4. Open the phone's **Downloads** folder to find `StickS3-files.zip`.
+3. Press **ZIP выбранного** to archive the checked items, or **ZIP всей памяти** to include every file and folder in the selected storage.
+4. The browser downloads `StickS3-files.zip` directly to its Downloads folder. The transfer is streamed; it does not first build a second full-size Blob in browser memory.
 
-Limits: at most 100 selected top-level items, 500 total ZIP entries and ZIP32 archive size limits. ZIP uses stored entries without compression, so the resulting archive is approximately the same size as its contents. Large folders take longer because each file is scanned to calculate its CRC before download and the checksum is verified again during transmission. ZIP data is written in bounded blocks to the phone connection; partial socket writes are retried and a disconnected client aborts the archive. Keep the device powered and connected to its Wi-Fi network until the download finishes.
+Limits: up to 512 individually selected top-level items, 10,000 total ZIP entries and ZIP32's 4 GB archive limit. ZIP uses stored entries without compression, so the result is approximately the same size as its contents. File data is read once; CRC32 is calculated while each file is streamed. Keep the device powered and connected to its Wi-Fi network until the browser confirms the download is complete.
 
 ## Build from source
 
@@ -74,8 +74,8 @@ The application binary is generated at `.pio/build/sticks3/firmware.bin`. GitHub
 
 - LittleFS is never formatted automatically. A mount failure is reported rather than silently erasing data.
 - Upload does not overwrite existing files; rename or delete the destination first.
-- ZIP is standard ZIP32 with no compression. ZIP64 is not supported.
-- Copy/move and ZIP operations are synchronous. Avoid removing the card, restarting the device or disconnecting Wi-Fi during an operation.
-- The complete listing is held by the phone browser after transfer. A directory with an exceptionally large number of entries can therefore require substantial memory on the phone even though the device streams the JSON response.
-- ZIP uses stored entries without compression. Before download is saved, the browser checks ZIP directory offsets, entry headers, content length and each entry's CRC32. Very large archives still require corresponding free memory in the phone browser because the current download flow uses a Blob.
+- ZIP is standard ZIP32 with no compression. ZIP64 is not supported; this build allows up to 10,000 archive entries and ZIP32's 4 GB size limit.
+- ZIP assembly and copy/move operations run synchronously on the device. Avoid removing the card, restarting the device or disconnecting Wi-Fi during an operation.
+- Recursive search can take time on very large directory trees. Results are streamed to the browser and are not paginated.
+- ZIP is transferred using the browser's native download manager rather than a JavaScript Blob, reducing peak phone memory use. Physical download behavior still needs validation on the target phone.
 - CI verifies JavaScript syntax and compiles the firmware. Physical operation, external SD wiring and browser-specific download behavior still require a test on the actual StickS3 and phone.
