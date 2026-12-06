@@ -646,7 +646,7 @@ async function refresh(){
     if(ticket!==refreshSerial||volume!==state.volume||path!==currentPath())return;
     state.items=data.items||[];
     renderList();renderBreadcrumbs();
-    if(data.depthLimited)notify('Поиск неполный: найдена папка с уровнем вложенности выше допустимого.');
+    if(data.incomplete)notify('Поиск завершён не полностью: устройство не смогло открыть одну из папок.');
     if(state.info&&!state.info[state.volume].ready)notify('Выбранное хранилище недоступно');
   }catch(error){
     if(ticket!==refreshSerial)return;
@@ -665,6 +665,7 @@ function escapeText(value){
 }
 function openFolder(path){$('search').value='';$('clearSearchBtn').disabled=true;state.paths[state.volume]=path;state.selected.clear();saveUiPrefs();refresh();}
 function goUp(){
+  $('search').value='';$('clearSearchBtn').disabled=true;
   const path=currentPath();
   if(path==='/') return;
   const parent=path.substring(0,path.lastIndexOf('/'))||'/';
@@ -1077,45 +1078,80 @@ void appendListJsonEntry(const String &name, const String &fullPath, bool isDir,
   }
 }
 
-void searchListRecursive(FS *fs, const String &folderPath, const String &query,
-                         uint8_t depth, String &chunk, bool &first,
-                         uint32_t &count, bool &depthLimited) {
-  if (!fs) return;
-  if (depth > MAX_TREE_DEPTH) {
-    depthLimited = true;
-    return;
-  }
-
-  File directory = fs->open(folderPath);
-  if (!directory || !directory.isDirectory()) {
-    if (directory) directory.close();
-    return;
-  }
-
-  File entry = directory.openNextFile();
-  while (entry) {
-    const String name = baseName(String(entry.name()));
-    const bool isDir = entry.isDirectory();
-    const uint64_t size = entry.size();
-    const String fullPath = folderPath == "/" ? "/" + name : folderPath + "/" + name;
-    entry.close();
-
-    if (name.length()) {
-      String searchable = fullPath;
-      searchable.toLowerCase();
-      if (searchable.indexOf(query) >= 0) {
-        appendListJsonEntry(name, fullPath, isDir, size, chunk, first, count);
+String foldSearchText(const String &value) {
+  String folded;
+  folded.reserve(value.length());
+  for (size_t i = 0; i < value.length();) {
+    const uint8_t first = static_cast<uint8_t>(value[i]);
+    if (first == 0xD0 && i + 1 < value.length()) {
+      const uint8_t second = static_cast<uint8_t>(value[i + 1]);
+      if (second >= 0x90 && second <= 0x9F) {
+        folded += static_cast<char>(0xD0);
+        folded += static_cast<char>(second + 0x20);
+        i += 2;
+        continue;
       }
-      if (isDir) {
-        searchListRecursive(fs, fullPath, query, depth + 1,
-                            chunk, first, count, depthLimited);
+      if (second >= 0xA0 && second <= 0xAF) {
+        folded += static_cast<char>(0xD1);
+        folded += static_cast<char>(second - 0x20);
+        i += 2;
+        continue;
+      }
+      if (second == 0x81) {
+        folded += static_cast<char>(0xD1);
+        folded += static_cast<char>(0x91);
+        i += 2;
+        continue;
       }
     }
-
-    entry = directory.openNextFile();
-    yield();
+    if (first >= 'A' && first <= 'Z') folded += static_cast<char>(first + ('a' - 'A'));
+    else folded += static_cast<char>(first);
+    ++i;
   }
-  directory.close();
+  return folded;
+}
+
+void searchListRecursive(FS *fs, const String &rootPath, const String &query,
+                         String &chunk, bool &first, uint32_t &count,
+                         bool &traversalIncomplete) {
+  if (!fs) return;
+
+  // Iterative traversal keeps only one directory handle open at a time.
+  std::vector<String> pending;
+  pending.push_back(rootPath);
+
+  while (!pending.empty()) {
+    const String folderPath = pending.back();
+    pending.pop_back();
+
+    File directory = fs->open(folderPath);
+    if (!directory || !directory.isDirectory()) {
+      if (directory) directory.close();
+      traversalIncomplete = true;
+      continue;
+    }
+
+    File entry = directory.openNextFile();
+    while (entry) {
+      const String name = baseName(String(entry.name()));
+      const bool isDir = entry.isDirectory();
+      const uint64_t size = entry.size();
+      const String fullPath = folderPath == "/" ? "/" + name : folderPath + "/" + name;
+      entry.close();
+
+      if (name.length()) {
+        const String searchable = foldSearchText(fullPath);
+        if (searchable.indexOf(query) >= 0) {
+          appendListJsonEntry(name, fullPath, isDir, size, chunk, first, count);
+        }
+        if (isDir) pending.push_back(fullPath);
+      }
+
+      entry = directory.openNextFile();
+      yield();
+    }
+    directory.close();
+  }
 }
 
 void handleList() {
@@ -1127,7 +1163,7 @@ void handleList() {
 
   String searchQuery = server.arg("q");
   searchQuery.trim();
-  searchQuery.toLowerCase();
+  searchQuery = foldSearchText(searchQuery);
   const bool recursiveSearch = searchQuery.length() > 0;
   const String listRoot = recursiveSearch ? "/" : path;
 
@@ -1146,12 +1182,12 @@ void handleList() {
   chunk.reserve(1200);
   chunk = "{\"ok\":true,\"items\":[";
   bool first = true;
-  bool depthLimited = false;
+  bool traversalIncomplete = false;
   uint32_t count = 0;
 
   if (recursiveSearch) {
     directory.close();
-    searchListRecursive(fs, "/", searchQuery, 0, chunk, first, count, depthLimited);
+    searchListRecursive(fs, "/", searchQuery, chunk, first, count, traversalIncomplete);
   } else {
     File entry = directory.openNextFile();
     while (entry) {
@@ -1171,8 +1207,8 @@ void handleList() {
   chunk += String(count);
   chunk += ",\"recursive\":";
   chunk += recursiveSearch ? "true" : "false";
-  chunk += ",\"depthLimited\":";
-  chunk += depthLimited ? "true" : "false";
+  chunk += ",\"incomplete\":";
+  chunk += traversalIncomplete ? "true" : "false";
   chunk += "}";
   if (chunk.length()) server.sendContent(chunk);
   server.sendContent("");
