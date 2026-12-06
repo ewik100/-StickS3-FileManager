@@ -887,6 +887,17 @@ $('clearSelectionBtn').addEventListener('click',()=>{
 $('invertSelectionBtn').addEventListener('click',invertSelection);
 $('zipBtn').addEventListener('click',downloadZipSelected);
 $('zipAllBtn').addEventListener('click',downloadZipAll);
+$('zipDownloadFrame').addEventListener('load',()=>{
+  try{
+    const frame=$('zipDownloadFrame');
+    const text=(frame.contentDocument&&frame.contentDocument.body)
+      ?frame.contentDocument.body.innerText.trim():'';
+    if(text.startsWith('{')){
+      const data=JSON.parse(text);
+      if(data.error||data.ok===false)notify('ZIP не создан: '+(data.error||'ошибка устройства'));
+    }
+  }catch(_){}
+});
 $('copyBtn').addEventListener('click',()=>transferSelected('copy'));
 $('moveBtn').addEventListener('click',()=>transferSelected('move'));
 $('previewClose').addEventListener('click',closePreview);
@@ -1366,53 +1377,72 @@ uint32_t crc32Update(uint32_t crc, const uint8_t *data, size_t length) {
   return crc;
 }
 bool collectZipEntries(FS *fs,const String &path,const String &zipName,
-                       uint8_t depth,std::vector<ZipEntry> &entries) {
-  if (!fs || depth > MAX_TREE_DEPTH || entries.size() >= MAX_ZIP_ENTRIES) return false;
+                       uint8_t startDepth,std::vector<ZipEntry> &entries) {
+  if (!fs) return false;
 
-  File node = fs->open(path, FILE_READ);
-  if (!node) return false;
-  const bool isDir = node.isDirectory();
-  const uint64_t fileSize = isDir ? 0 : static_cast<uint64_t>(node.size());
-  node.close();
+  struct PendingZipNode {
+    String path;
+    String name;
+    uint16_t depth;
+  };
+  std::vector<PendingZipNode> pending;
+  pending.push_back({path, zipName, startDepth});
 
-  if (!isDir) {
-    if (fileSize > 0xFFFFFFFFULL || zipName.length() > 240) return false;
-    ZipEntry item;
-    item.path = path;
-    item.name = zipName;
-    item.size = static_cast<uint32_t>(fileSize);
-    entries.push_back(item);
-    return true;
-  }
+  // Iterative traversal avoids keeping a chain of directory handles open.
+  while (!pending.empty()) {
+    PendingZipNode current = pending.back();
+    pending.pop_back();
+    if (entries.size() >= MAX_ZIP_ENTRIES || current.name.length() > 65535) return false;
 
-  ZipEntry directoryEntry;
-  directoryEntry.path = path;
-  directoryEntry.name = zipName + "/";
-  directoryEntry.directory = true;
-  if (directoryEntry.name.length() > 240) return false;
-  entries.push_back(directoryEntry);
+    File node = fs->open(current.path, FILE_READ);
+    if (!node) return false;
+    const bool isDir = node.isDirectory();
+    const uint64_t fileSize = isDir ? 0 : static_cast<uint64_t>(node.size());
+    node.close();
 
-  File folder = fs->open(path);
-  if (!folder || !folder.isDirectory()) {
-    if (folder) folder.close();
-    return false;
-  }
+    if (!isDir) {
+      if (fileSize > 0xFFFFFFFFULL) return false;
+      ZipEntry item;
+      item.path = current.path;
+      item.name = current.name;
+      item.size = static_cast<uint32_t>(fileSize);
+      entries.push_back(item);
+      continue;
+    }
 
-  File child = folder.openNextFile();
-  while (child) {
-    const String childName = baseName(String(child.name()));
-    child.close();
-    const String childPath = path == "/" ? "/" + childName : path + "/" + childName;
-    if (!childName.length() ||
-        !collectZipEntries(fs, childPath, zipName + "/" + childName, depth + 1, entries)) {
-      folder.close();
+    ZipEntry directoryEntry;
+    directoryEntry.path = current.path;
+    directoryEntry.name = current.name + "/";
+    directoryEntry.directory = true;
+    if (directoryEntry.name.length() > 65535) return false;
+    entries.push_back(directoryEntry);
+
+    File folder = fs->open(current.path);
+    if (!folder || !folder.isDirectory()) {
+      if (folder) folder.close();
       return false;
     }
-    child = folder.openNextFile();
-    yield();
-  }
 
-  folder.close();
+    File child = folder.openNextFile();
+    while (child) {
+      const String childName = baseName(String(child.name()));
+      child.close();
+      if (!childName.length()) {
+        folder.close();
+        return false;
+      }
+      const String childPath = current.path == "/" ? "/" + childName : current.path + "/" + childName;
+      const String childZipName = current.name + "/" + childName;
+      if (childZipName.length() > 65535) {
+        folder.close();
+        return false;
+      }
+      pending.push_back({childPath, childZipName, static_cast<uint16_t>(current.depth + 1)});
+      child = folder.openNextFile();
+      yield();
+    }
+    folder.close();
+  }
   return true;
 }
 void zipPut16(uint8_t *&out, uint16_t value) {
@@ -1471,7 +1501,7 @@ bool zipWrite(const uint8_t *data, size_t length) {
 }
 
 bool zipWriteLocalHeader(const ZipEntry &entry) {
-  uint8_t header[270];
+  uint8_t header[30];
   uint8_t *out = header;
   zipPut32(out, 0x04034b50UL);
   zipPut16(out, 20);
@@ -1484,9 +1514,8 @@ bool zipWriteLocalHeader(const ZipEntry &entry) {
   zipPut32(out, 0);
   zipPut16(out, static_cast<uint16_t>(entry.name.length()));
   zipPut16(out, 0);
-  memcpy(out, entry.name.c_str(), entry.name.length());
-  out += entry.name.length();
-  return zipWrite(header, static_cast<size_t>(out - header));
+  return zipWrite(header, sizeof(header)) &&
+         zipWrite(reinterpret_cast<const uint8_t *>(entry.name.c_str()), entry.name.length());
 }
 
 bool zipWriteDataDescriptor(uint32_t crc, uint32_t size) {
@@ -1500,7 +1529,7 @@ bool zipWriteDataDescriptor(uint32_t crc, uint32_t size) {
 }
 
 bool zipWriteCentralHeader(const ZipEntry &entry) {
-  uint8_t header[286];
+  uint8_t header[46];
   uint8_t *out = header;
   zipPut32(out, 0x02014b50UL);
   zipPut16(out, 20);  // Version made by.
@@ -1519,9 +1548,8 @@ bool zipWriteCentralHeader(const ZipEntry &entry) {
   zipPut16(out, 0);   // Internal attributes.
   zipPut32(out, entry.directory ? 0x10UL : 0UL);
   zipPut32(out, entry.offset);
-  memcpy(out, entry.name.c_str(), entry.name.length());
-  out += entry.name.length();
-  return zipWrite(header, static_cast<size_t>(out - header));
+  return zipWrite(header, sizeof(header)) &&
+         zipWrite(reinterpret_cast<const uint8_t *>(entry.name.c_str()), entry.name.length());
 }
 
 void handleZip() {
