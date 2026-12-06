@@ -10,7 +10,7 @@ Wi-Fi file manager for **M5Stack StickS3**. The device starts a password-protect
 - Create folders, rename, delete recursively and select multiple items.
 - Copy or move files and folders between microSD and internal flash with per-item results and destination-size verification.
 - Storage meters, file/folder counters, file-type badges, list/card layouts, sorting and file/folder filters.
-- Search across the entire selected storage, recursively through all nested folders. Results include the exact path so files with identical names remain distinguishable. With an empty search, the current folder shows every real direct child; the response is streamed in small chunks.
+- Search across the entire selected storage, recursively through all nested folders, including case-insensitive Cyrillic filename/path matching. Results include the exact path so files with identical names remain distinguishable. With an empty search, the current folder shows every real direct child; the response is streamed in small chunks.
 - Multi-file upload queue with progress and a final success/error report.
 - Responsive mobile interface, clickable breadcrumbs and bulk actions.
 - Device status screen with Wi-Fi name/password, IP address and storage state.
