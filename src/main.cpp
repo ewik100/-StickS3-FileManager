@@ -18,9 +18,9 @@ constexpr int SD_MOSI = 6;
 constexpr int SD_CS = 7;
 constexpr uint32_t SD_SPI_HZ = 10000000;
 constexpr uint16_t MAX_TRANSFER_ITEMS = 500;
-constexpr uint16_t MAX_ZIP_SELECTIONS = 100;
-constexpr uint16_t MAX_ZIP_ENTRIES = 500;
-constexpr uint8_t MAX_TREE_DEPTH = 10;
+constexpr uint16_t MAX_ZIP_SELECTIONS = 512;
+constexpr uint16_t MAX_ZIP_ENTRIES = 10000;
+constexpr uint8_t MAX_TREE_DEPTH = 24;
 
 const char *const AP_SSID = "StickS3-FileManager";
 WebServer server(80);
@@ -178,7 +178,7 @@ h1{font-size:clamp(23px,4vw,31px);line-height:1.12;letter-spacing:-.035em;margin
   text-align:left;color:var(--text);font-weight:650;overflow:hidden;text-overflow:ellipsis;
   white-space:nowrap}
 .file-name:hover{color:var(--accent)}
-.file-meta{margin-top:3px;color:var(--muted);font-size:11px}
+.file-meta{margin-top:3px;color:var(--muted);font-size:11px}.file-location{display:block;margin-top:2px;color:#7891ad;font-size:10px;overflow-wrap:anywhere}
 .actions{position:relative;justify-self:end}
 .actions summary{list-style:none;width:34px;height:34px;display:grid;place-items:center;border:1px solid var(--line);
   border-radius:10px;background:#142239;color:#bdcce0;font-size:20px;cursor:pointer}
@@ -349,7 +349,7 @@ button,.tab,.storage,.file-row,.crumb{ -webkit-tap-highlight-color:transparent }
       <button class="tab" id="flashTab" data-volume="flash" type="button">Внутренняя память</button>
     </div>
     <div class="tool-row">
-      <label class="search-wrap"><input class="search" id="search" type="search" placeholder="Поиск файлов и папок…" autocomplete="off"><button class="search-clear" id="clearSearchBtn" type="button" aria-label="Очистить поиск" title="Очистить поиск" disabled>×</button></label>
+      <label class="search-wrap"><input class="search" id="search" type="search" placeholder="Поиск по всему хранилищу…" autocomplete="off"><button class="search-clear" id="clearSearchBtn" type="button" aria-label="Очистить поиск" title="Очистить поиск" disabled>×</button></label>
       <button class="btn primary" id="uploadBtn" type="button">＋ Загрузить</button>
       <button class="btn subtle" id="folderBtn" type="button">＋ Папка</button>
       <button class="btn subtle" id="selectBtn" type="button">Выбрать всё</button>
@@ -369,7 +369,8 @@ button,.tab,.storage,.file-row,.crumb{ -webkit-tap-highlight-color:transparent }
   <div class="selection-line">
     <span id="itemCount">Загрузка списка…</span>
     <div class="selection-actions">
-      <button class="btn zip" id="zipBtn" type="button" disabled>⇩ Скачать ZIP</button>
+      <button class="btn zip" id="zipBtn" type="button" disabled>⇩ ZIP выбранного</button>
+      <button class="btn subtle" id="zipAllBtn" type="button">⇩ ZIP всей памяти</button>
       <button class="btn subtle" id="clearSelectionBtn" type="button" disabled>× Снять выбор</button>
       <button class="btn subtle" id="invertSelectionBtn" type="button">⇄ Инвертировать</button>
       <button class="btn subtle" id="copyBtn" type="button" disabled>⇄ Копировать</button>
@@ -386,6 +387,7 @@ button,.tab,.storage,.file-row,.crumb{ -webkit-tap-highlight-color:transparent }
   <div class="drop" id="dropZone">Перетащите файлы сюда или используйте кнопку «Загрузить».<div id="uploadStatus"></div><div class="progress"><span id="progressBar"></span></div></div>
   <p class="note">Передача идёт напрямую по локальной Wi‑Fi сети. Не извлекайте microSD и не выключайте устройство во время записи. При перемещении между хранилищами сначала создаётся копия; исходник удаляется только после успешного копирования.</p>
 </main>
+<iframe id="zipDownloadFrame" name="zipDownloadFrame" title="Загрузка ZIP" hidden></iframe>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <div class="preview" id="preview" role="dialog" aria-modal="true" aria-label="Просмотр файла"><section class="preview-card">
 <header class="preview-head"><div class="preview-title" id="previewTitle">Просмотр файла</div><div class="preview-actions">
@@ -436,6 +438,7 @@ function saveUiPrefs(){
 }
 function basename(path){return path.substring(path.lastIndexOf('/')+1);}
 function joinPath(a,b){return (a==='/'?'':a)+'/'+b;}
+function itemPath(item){return item.path||joinPath(currentPath(),item.name);}
 async function request(url, options){
   const response = await fetch(url, options||{});
   const type = response.headers.get('content-type')||'';
@@ -481,7 +484,7 @@ function renderBreadcrumbs(){
     const button=document.createElement('button');button.type='button';
     button.className='crumb'+(index===parts.length?' current':'');
     button.textContent=label;button.title=path;
-    button.addEventListener('click',()=>{state.paths[state.volume]=path;state.selected.clear();saveUiPrefs();refresh();});
+    button.addEventListener('click',()=>{$('search').value='';$('clearSearchBtn').disabled=true;state.paths[state.volume]=path;state.selected.clear();saveUiPrefs();refresh();});
     root.appendChild(button);
   };
   add('Хранилище','/',0);
@@ -519,6 +522,7 @@ function updateSelection(){
   $('itemCount').textContent=count?('Выбрано: '+count):('Элементов: '+state.items.length);
   $('metricSelected').textContent=String(count);
   $('zipBtn').disabled=count===0;
+  $('zipAllBtn').disabled=!(state.info&&state.info[state.volume]&&state.info[state.volume].ready);
   $('clearSelectionBtn').disabled=count===0;
   $('copyBtn').disabled=count===0;
   $('moveBtn').disabled=count===0;
@@ -547,7 +551,7 @@ function visibleItems(){
   const query=$('search').value.trim().toLocaleLowerCase();
   const filter=$('filterSelect').value;
   const items=state.items.filter(item=>
-    item.name.toLocaleLowerCase().includes(query)&&
+    (!query||String(item.path||item.name).toLocaleLowerCase().includes(query))&&
     (filter==='all'||(filter==='files'&&!item.dir)||(filter==='folders'&&item.dir)));
   const sort=state.sort;
   items.sort((a,b)=>{
@@ -583,7 +587,7 @@ function renderList(){
     updateSelection();return;
   }
   for(const item of items){
-    const path=joinPath(currentPath(),item.name);
+    const path=itemPath(item);
     const row=document.createElement('article');row.className='file-row'+(state.selected.has(path)?' selected':'');
     const checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.className='check';
     checkbox.checked=state.selected.has(path);checkbox.setAttribute('aria-label','Выбрать '+item.name);
@@ -591,7 +595,7 @@ function renderList(){
       const visible=visibleItems();const index=visible.findIndex(entry=>entry.name===item.name);
       if(event.shiftKey&&lastSelectedIndex>=0&&index>=0){
         const start=Math.min(lastSelectedIndex,index),end=Math.max(lastSelectedIndex,index);
-        for(let i=start;i<=end;i++){const rangePath=joinPath(currentPath(),visible[i].name);if(checkbox.checked)state.selected.add(rangePath);else state.selected.delete(rangePath);}
+        for(let i=start;i<=end;i++){const rangePath=itemPath(visible[i]);if(checkbox.checked)state.selected.add(rangePath);else state.selected.delete(rangePath);}
       }else if(checkbox.checked)state.selected.add(path);else state.selected.delete(path);
       lastSelectedIndex=index;renderList();
     });
@@ -604,6 +608,11 @@ function renderList(){
     const size=document.createElement('span');size.textContent=item.dir?'Папка':formatBytes(item.size);
     const tag=document.createElement('span');tag.className='file-tag';tag.textContent=kind.label;
     meta.append(size,tag);
+    if($('search').value.trim()){
+      const location=document.createElement('span');location.className='file-location';
+      const parent=path.substring(0,path.lastIndexOf('/'))||'/';location.textContent=parent;
+      meta.appendChild(location);
+    }
     main.append(name,meta);
     const details=document.createElement('details');details.className='actions';
     const summary=document.createElement('summary');summary.textContent='⋯';summary.setAttribute('aria-label','Действия для '+item.name);
@@ -636,8 +645,8 @@ async function refresh(){
     const data=await request('/api/list?vol='+encodeURIComponent(volume)+'&p='+encodeURIComponent(path)+'&q='+encodeURIComponent(query));
     if(ticket!==refreshSerial||volume!==state.volume||path!==currentPath())return;
     state.items=data.items||[];
-    state.selected=new Set(Array.from(state.selected).filter(selected=>selected.startsWith(path==='/'?'/':path+'/')));
     renderList();renderBreadcrumbs();
+    if(data.depthLimited)notify('Поиск неполный: найдена папка с уровнем вложенности выше допустимого.');
     if(state.info&&!state.info[state.volume].ready)notify('Выбранное хранилище недоступно');
   }catch(error){
     if(ticket!==refreshSerial)return;
@@ -654,7 +663,7 @@ async function refresh(){
 function escapeText(value){
   return String(value).replace(/[&<>"]/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
 }
-function openFolder(path){state.paths[state.volume]=path;state.selected.clear();saveUiPrefs();refresh();}
+function openFolder(path){$('search').value='';$('clearSearchBtn').disabled=true;state.paths[state.volume]=path;state.selected.clear();saveUiPrefs();refresh();}
 function goUp(){
   const path=currentPath();
   if(path==='/') return;
@@ -682,91 +691,42 @@ function preview(path){
 function closePreview(){
   $('preview').classList.remove('open');$('previewFrame').src='about:blank';document.body.style.overflow='';
 }
-async function validateZipBlob(blob){
-  if(blob.size<22)throw new Error('ZIP слишком мал для корректного архива');
-  const endBytes=new Uint8Array(await blob.slice(blob.size-22).arrayBuffer());
-  const end=new DataView(endBytes.buffer,endBytes.byteOffset,endBytes.byteLength);
-  if(end.getUint32(0,true)!==0x06054b50)throw new Error('Не найдена конечная запись ZIP');
-  if(end.getUint16(4,true)!==0||end.getUint16(6,true)!==0)throw new Error('Многочастный ZIP не поддерживается');
-  const diskEntries=end.getUint16(8,true),entryCount=end.getUint16(10,true);
-  const centralSize=end.getUint32(12,true),centralOffset=end.getUint32(16,true);
-  const commentLength=end.getUint16(20,true);
-  if(!entryCount||diskEntries!==entryCount||commentLength!==0)throw new Error('Некорректное количество записей ZIP');
-  if(centralOffset+centralSize!==blob.size-22)throw new Error('Повреждены границы центрального каталога ZIP');
-  const table=new Uint32Array(256);
-  for(let n=0;n<256;n++){let c=n;for(let bit=0;bit<8;bit++)c=(c&1)?(0xEDB88320^(c>>>1)):(c>>>1);table[n]=c>>>0;}
-  let position=centralOffset;
-  for(let index=0;index<entryCount;index++){
-    if(position+46>centralOffset+centralSize)throw new Error('Центральный каталог ZIP обрезан');
-    const centralBytes=await blob.slice(position,position+46).arrayBuffer();
-    const central=new DataView(centralBytes);
-    if(central.getUint32(0,true)!==0x02014b50)throw new Error('Некорректная запись центрального каталога');
-    const flags=central.getUint16(8,true),method=central.getUint16(10,true);
-    const expectedCrc=central.getUint32(16,true);
-    const compressedSize=central.getUint32(20,true),uncompressedSize=central.getUint32(24,true);
-    const nameLength=central.getUint16(28,true),extraLength=central.getUint16(30,true),entryCommentLength=central.getUint16(32,true);
-    const localOffset=central.getUint32(42,true);
-    if(method!==0||compressedSize!==uncompressedSize||(flags&1)!==0)throw new Error('Неподдерживаемый или повреждённый ZIP-элемент');
-    if(localOffset+30>centralOffset)throw new Error('Неверное смещение файла внутри ZIP');
-    const localBytes=await blob.slice(localOffset,localOffset+30).arrayBuffer();
-    const local=new DataView(localBytes);
-    if(local.getUint32(0,true)!==0x04034b50)throw new Error('Не найден заголовок файла ZIP');
-    if(local.getUint16(8,true)!==method||local.getUint32(14,true)!==expectedCrc||
-       local.getUint32(18,true)!==compressedSize||local.getUint32(22,true)!==uncompressedSize)
-      throw new Error('Заголовки ZIP не совпадают');
-    const dataOffset=localOffset+30+local.getUint16(26,true)+local.getUint16(28,true);
-    if(dataOffset+compressedSize>centralOffset)throw new Error('Данные файла выходят за границы ZIP');
-    let crc=0xFFFFFFFF;
-    for(let offset=0;offset<uncompressedSize;offset+=65536){
-      const bytes=new Uint8Array(await blob.slice(dataOffset+offset,dataOffset+Math.min(uncompressedSize,offset+65536)).arrayBuffer());
-      for(let i=0;i<bytes.length;i++)crc=(table[(crc^bytes[i])&255]^(crc>>>8))>>>0;
-    }
-    if(((crc^0xFFFFFFFF)>>>0)!==expectedCrc)throw new Error('CRC32 не совпал у ZIP-элемента №'+(index+1));
-    position+=46+nameLength+extraLength+entryCommentLength;
-  }
-  if(position!==centralOffset+centralSize)throw new Error('Размер центрального каталога ZIP не совпал');
+function submitZipDownload(allStorage){
+  const paths=allStorage?[]:topLevelSelection();
+  if(!allStorage&&!paths.length)return;
+  if(paths.length>512){notify('За один ZIP выберите не более 512 элементов');return;}
+
+  const button=$(allStorage?'zipAllBtn':'zipBtn');
+  const original=button.textContent;
+  button.disabled=true;button.setAttribute('aria-busy','true');
+  button.textContent='Подготовка ZIP…';
+
+  const form=document.createElement('form');
+  form.method='POST';form.action='/api/zip';form.target='zipDownloadFrame';
+  form.style.display='none';
+  const addField=(name,value)=>{
+    const input=document.createElement('input');
+    input.type='hidden';input.name=name;input.value=value;form.appendChild(input);
+  };
+  addField('vol',state.volume);
+  if(allStorage)addField('all','1');
+  else addField('paths',paths.join('\n'));
+
+  document.body.appendChild(form);
+  form.submit();
+  form.remove();
+
+  notify(allStorage
+    ?'Подготовка полного архива запущена. Готовый ZIP появится в загрузках браузера.'
+    :'Создание архива запущено. Готовый ZIP появится в загрузках браузера.');
+
+  setTimeout(()=>{
+    button.disabled=false;button.removeAttribute('aria-busy');button.textContent=original;
+  },1500);
 }
-async function downloadZipSelected(){
-  const paths=topLevelSelection();if(!paths.length)return;
-  if(paths.length>100){notify('Для одного ZIP выберите не более 100 элементов');return;}
-  const button=$('zipBtn');const original=button.textContent;
-  button.disabled=true;button.setAttribute('aria-busy','true');button.textContent='Создание ZIP…';
-  try{
-    const body=new URLSearchParams();
-    body.set('vol',state.volume);body.set('paths',paths.join('\n'));
-    const response=await fetch('/api/zip',{
-      method:'POST',
-      headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8','Accept':'application/zip'},
-      body:body.toString(),cache:'no-store'
-    });
-    if(!response.ok){
-      const raw=await response.text();let message='HTTP '+response.status;
-      try{const data=JSON.parse(raw);if(data.error)message=data.error;}
-      catch(_){if(raw.trim())message=raw.trim().slice(0,180);}
-      throw new Error(message);
-    }
-    const contentType=(response.headers.get('content-type')||'').toLowerCase();
-    if(contentType&&!contentType.includes('application/zip')&&!contentType.includes('application/octet-stream'))
-      throw new Error('Устройство вернуло не ZIP, а '+contentType);
-    const blob=await response.blob();
-    const expectedLength=Number(response.headers.get('content-length')||0);
-    if(blob.size<22)throw new Error('Архив пустой или передан не полностью');
-    if(expectedLength&&blob.size!==expectedLength)throw new Error('Размер ZIP не совпал с Content-Length: '+blob.size+' / '+expectedLength);
-    button.textContent='Проверка ZIP…';
-    await validateZipBlob(blob);
-    const signature=new Uint8Array(await blob.slice(0,4).arrayBuffer());
-    if(signature[0]!==0x50||signature[1]!==0x4b||
-       !((signature[2]===0x03&&signature[3]===0x04)||(signature[2]===0x05&&signature[3]===0x06)))
-      throw new Error('Полученные данные не являются ZIP-архивом');
-    const url=URL.createObjectURL(blob);
-    const link=document.createElement('a');link.href=url;link.download='StickS3-files.zip';
-    link.rel='noopener';link.style.display='none';document.body.appendChild(link);
-    link.click();link.remove();
-    setTimeout(()=>URL.revokeObjectURL(url),120000);
-    notify('ZIP проверен · '+formatBytes(blob.size)+' · скачивание началось');
-  }catch(error){notify('ZIP не создан: '+error.message);}
-  finally{button.disabled=false;button.removeAttribute('aria-busy');button.textContent=original;}
-}
+function downloadZipSelected(){submitZipDownload(false);}
+function downloadZipAll(){submitZipDownload(true);}
+
 async function folder(){
   const name=prompt('Название новой папки');
   if(name===null||!name.trim()) return;
@@ -827,13 +787,13 @@ async function transferSelected(mode){
 }
 function invertSelection(){
   const visible=visibleItems();if(!visible.length)return;
-  for(const item of visible){const path=joinPath(currentPath(),item.name);if(state.selected.has(path))state.selected.delete(path);else state.selected.add(path);}
+  for(const item of visible){const path=itemPath(item);if(state.selected.has(path))state.selected.delete(path);else state.selected.add(path);}
   renderList();notify('Выбор видимых элементов инвертирован');
 }
 function selectAll(){
   const visible=visibleItems();
   if(!visible.length)return;
-  for(const item of visible)state.selected.add(joinPath(currentPath(),item.name));
+  for(const item of visible)state.selected.add(itemPath(item));
   renderList();
   notify('Выбраны все отображаемые элементы: '+visible.length);
 }
@@ -925,6 +885,7 @@ $('clearSelectionBtn').addEventListener('click',()=>{
 });
 $('invertSelectionBtn').addEventListener('click',invertSelection);
 $('zipBtn').addEventListener('click',downloadZipSelected);
+$('zipAllBtn').addEventListener('click',downloadZipAll);
 $('copyBtn').addEventListener('click',()=>transferSelected('copy'));
 $('moveBtn').addEventListener('click',()=>transferSelected('move'));
 $('previewClose').addEventListener('click',closePreview);
@@ -1095,6 +1056,68 @@ void handleFlashInit() {
   server.send(200, "application/json", "{\"ok\":true}");
 }
 
+void appendListJsonEntry(const String &name, const String &fullPath, bool isDir,
+                          uint64_t size, String &chunk, bool &first, uint32_t &count) {
+  if (!first) chunk += ",";
+  first = false;
+  chunk += "{\"name\":\"";
+  chunk += jsonEscape(name);
+  chunk += "\",\"path\":\"";
+  chunk += jsonEscape(fullPath);
+  chunk += "\",\"dir\":";
+  chunk += isDir ? "true" : "false";
+  chunk += ",\"size\":";
+  chunk += number64(size);
+  chunk += "}";
+  ++count;
+  if (chunk.length() >= 1024) {
+    server.sendContent(chunk);
+    chunk = "";
+    yield();
+  }
+}
+
+void searchListRecursive(FS *fs, const String &folderPath, const String &query,
+                         uint8_t depth, String &chunk, bool &first,
+                         uint32_t &count, bool &depthLimited) {
+  if (!fs) return;
+  if (depth > MAX_TREE_DEPTH) {
+    depthLimited = true;
+    return;
+  }
+
+  File directory = fs->open(folderPath);
+  if (!directory || !directory.isDirectory()) {
+    if (directory) directory.close();
+    return;
+  }
+
+  File entry = directory.openNextFile();
+  while (entry) {
+    const String name = baseName(String(entry.name()));
+    const bool isDir = entry.isDirectory();
+    const uint64_t size = entry.size();
+    const String fullPath = folderPath == "/" ? "/" + name : folderPath + "/" + name;
+    entry.close();
+
+    if (name.length()) {
+      String searchable = fullPath;
+      searchable.toLowerCase();
+      if (searchable.indexOf(query) >= 0) {
+        appendListJsonEntry(name, fullPath, isDir, size, chunk, first, count);
+      }
+      if (isDir) {
+        searchListRecursive(fs, fullPath, query, depth + 1,
+                            chunk, first, count, depthLimited);
+      }
+    }
+
+    entry = directory.openNextFile();
+    yield();
+  }
+  directory.close();
+}
+
 void handleList() {
   FS *fs = volumeFS(server.arg("vol"));
   if (!fs) return sendError(503, "Хранилище недоступно. Проверьте подключение и карту.");
@@ -1102,60 +1125,54 @@ void handleList() {
   const String path = normalizePath(server.arg("p"));
   if (!path.length()) return sendError(400, "Некорректный путь.");
 
-  File directory = fs->open(path);
+  String searchQuery = server.arg("q");
+  searchQuery.trim();
+  searchQuery.toLowerCase();
+  const bool recursiveSearch = searchQuery.length() > 0;
+  const String listRoot = recursiveSearch ? "/" : path;
+
+  File directory = fs->open(listRoot);
   if (!directory || !directory.isDirectory()) {
     if (directory) directory.close();
     return sendError(404, "Папка не найдена.");
   }
 
-  String searchQuery = server.arg("q");
-  searchQuery.toLowerCase();
-
-  // Chunked JSON keeps large directories out of one giant temporary String.
-  // Enumerate the actual filesystem entries once; no pages or client-side merging.
+  // No synthetic records, page caps or "load more": enumerate real filesystem entries.
+  // A non-empty search walks every directory in the selected storage.
   server.setContentLength(CONTENT_LENGTH_UNKNOWN);
   server.send(200, "application/json; charset=utf-8", "");
 
   String chunk;
-  chunk.reserve(1024);
+  chunk.reserve(1200);
   chunk = "{\"ok\":true,\"items\":[";
   bool first = true;
+  bool depthLimited = false;
   uint32_t count = 0;
 
-  File entry = directory.openNextFile();
-  while (entry) {
-    const String name = baseName(String(entry.name()));
-    if (name.length()) {
-      String loweredName = name;
-      loweredName.toLowerCase();
-      if (!searchQuery.length() || loweredName.indexOf(searchQuery) >= 0) {
-        const bool isDir = entry.isDirectory();
-        const uint64_t size = entry.size();
-        if (!first) chunk += ",";
-        first = false;
-        chunk += "{\"name\":\"";
-        chunk += jsonEscape(name);
-        chunk += "\",\"dir\":";
-        chunk += isDir ? "true" : "false";
-        chunk += ",\"size\":";
-        chunk += number64(size);
-        chunk += "}";
-        ++count;
-        if (chunk.length() >= 1024) {
-          server.sendContent(chunk);
-          chunk = "";
-          yield();
-        }
-      }
+  if (recursiveSearch) {
+    directory.close();
+    searchListRecursive(fs, "/", searchQuery, 0, chunk, first, count, depthLimited);
+  } else {
+    File entry = directory.openNextFile();
+    while (entry) {
+      const String name = baseName(String(entry.name()));
+      const bool isDir = entry.isDirectory();
+      const uint64_t size = entry.size();
+      const String fullPath = listRoot == "/" ? "/" + name : listRoot + "/" + name;
+      entry.close();
+      if (name.length()) appendListJsonEntry(name, fullPath, isDir, size, chunk, first, count);
+      entry = directory.openNextFile();
+      yield();
     }
-    entry.close();
-    entry = directory.openNextFile();
-    yield();
+    directory.close();
   }
-  directory.close();
 
   chunk += "],\"count\":";
   chunk += String(count);
+  chunk += ",\"recursive\":";
+  chunk += recursiveSearch ? "true" : "false";
+  chunk += ",\"depthLimited\":";
+  chunk += depthLimited ? "true" : "false";
   chunk += "}";
   if (chunk.length()) server.sendContent(chunk);
   server.sendContent("");
@@ -1312,42 +1329,55 @@ uint32_t crc32Update(uint32_t crc, const uint8_t *data, size_t length) {
   }
   return crc;
 }
-bool scanZipFile(FS *fs,const String &path,uint32_t &size,uint32_t &crc){
-  File file=fs->open(path,FILE_READ);
-  if(!file||file.isDirectory()){if(file)file.close();return false;}
-  const uint64_t originalSize=static_cast<uint64_t>(file.size());
-  if(originalSize>0xFFFFFFFFULL){file.close();return false;}
-  size=static_cast<uint32_t>(originalSize);
-  uint8_t buffer[2048];
-  uint32_t value=0xFFFFFFFFUL;
-  uint64_t scanned=0;
-  bool ok=true;
-  while(scanned<originalSize){
-    const uint64_t remaining=originalSize-scanned;
-    const size_t wanted=remaining>sizeof(buffer)?sizeof(buffer):static_cast<size_t>(remaining);
-    const size_t count=file.read(buffer,wanted);
-    if(!count){ok=false;break;}
-    value=crc32Update(value,buffer,count);
-    scanned+=count;
+bool collectZipEntries(FS *fs,const String &path,const String &zipName,
+                       uint8_t depth,std::vector<ZipEntry> &entries) {
+  if (!fs || depth > MAX_TREE_DEPTH || entries.size() >= MAX_ZIP_ENTRIES) return false;
+
+  File node = fs->open(path, FILE_READ);
+  if (!node) return false;
+  const bool isDir = node.isDirectory();
+  const uint64_t fileSize = isDir ? 0 : static_cast<uint64_t>(node.size());
+  node.close();
+
+  if (!isDir) {
+    if (fileSize > 0xFFFFFFFFULL || zipName.length() > 240) return false;
+    ZipEntry item;
+    item.path = path;
+    item.name = zipName;
+    item.size = static_cast<uint32_t>(fileSize);
+    entries.push_back(item);
+    return true;
+  }
+
+  ZipEntry directoryEntry;
+  directoryEntry.path = path;
+  directoryEntry.name = zipName + "/";
+  directoryEntry.directory = true;
+  if (directoryEntry.name.length() > 240) return false;
+  entries.push_back(directoryEntry);
+
+  File folder = fs->open(path);
+  if (!folder || !folder.isDirectory()) {
+    if (folder) folder.close();
+    return false;
+  }
+
+  File child = folder.openNextFile();
+  while (child) {
+    const String childName = baseName(String(child.name()));
+    child.close();
+    const String childPath = path == "/" ? "/" + childName : path + "/" + childName;
+    if (!childName.length() ||
+        !collectZipEntries(fs, childPath, zipName + "/" + childName, depth + 1, entries)) {
+      folder.close();
+      return false;
+    }
+    child = folder.openNextFile();
     yield();
   }
-  file.close();
-  crc=value^0xFFFFFFFFUL;
-  return ok&&scanned==originalSize;
-}
-bool collectZipEntries(FS *fs,const String &path,const String &zipName,uint8_t depth,std::vector<ZipEntry> &entries){
-  if(!fs||depth>MAX_TREE_DEPTH||entries.size()>=MAX_ZIP_ENTRIES)return false;
-  File node=fs->open(path,FILE_READ);if(!node)return false;bool dir=node.isDirectory();node.close();
-  if(!dir){ZipEntry item;item.path=path;item.name=zipName;if(item.name.length()>240||!scanZipFile(fs,path,item.size,item.crc))return false;entries.push_back(item);return true;}
-  ZipEntry directoryEntry;directoryEntry.path=path;directoryEntry.name=zipName+"/";directoryEntry.directory=true;
-  if(directoryEntry.name.length()>240)return false;entries.push_back(directoryEntry);
-  File folder=fs->open(path);if(!folder||!folder.isDirectory()){if(folder)folder.close();return false;}
-  bool ok=true;File child=folder.openNextFile();
-  while(child){String childName=baseName(String(child.name()));child.close();
-    String childPath=path=="/"?"/"+childName:path+"/"+childName;
-    if(!childName.length()||!collectZipEntries(fs,childPath,zipName+"/"+childName,depth+1,entries)){ok=false;break;}
-    child=folder.openNextFile();yield();
-  }folder.close();return ok;
+
+  folder.close();
+  return true;
 }
 void zipPut16(uint8_t *&out, uint16_t value) {
   *out++ = static_cast<uint8_t>(value);
@@ -1409,18 +1439,28 @@ bool zipWriteLocalHeader(const ZipEntry &entry) {
   uint8_t *out = header;
   zipPut32(out, 0x04034b50UL);
   zipPut16(out, 20);
-  zipPut16(out, 0x0800);  // UTF-8 filenames.
+  zipPut16(out, entry.directory ? 0x0800 : 0x0808);  // UTF-8 + data descriptor for files.
   zipPut16(out, 0);       // Stored, no compression.
   zipPut16(out, 0);       // DOS time.
   zipPut16(out, 0x0021);  // DOS date: 1980-01-01.
-  zipPut32(out, entry.crc);
-  zipPut32(out, entry.size);
-  zipPut32(out, entry.size);
+  zipPut32(out, 0);       // CRC is written after streamed file data.
+  zipPut32(out, 0);       // Size is written in the data descriptor.
+  zipPut32(out, 0);
   zipPut16(out, static_cast<uint16_t>(entry.name.length()));
   zipPut16(out, 0);
   memcpy(out, entry.name.c_str(), entry.name.length());
   out += entry.name.length();
   return zipWrite(header, static_cast<size_t>(out - header));
+}
+
+bool zipWriteDataDescriptor(uint32_t crc, uint32_t size) {
+  uint8_t descriptor[16];
+  uint8_t *out = descriptor;
+  zipPut32(out, 0x08074B50UL);
+  zipPut32(out, crc);
+  zipPut32(out, size);
+  zipPut32(out, size);
+  return zipWrite(descriptor, sizeof(descriptor));
 }
 
 bool zipWriteCentralHeader(const ZipEntry &entry) {
@@ -1429,7 +1469,7 @@ bool zipWriteCentralHeader(const ZipEntry &entry) {
   zipPut32(out, 0x02014b50UL);
   zipPut16(out, 20);  // Version made by.
   zipPut16(out, 20);  // Version needed.
-  zipPut16(out, 0x0800);
+  zipPut16(out, entry.directory ? 0x0800 : 0x0808);
   zipPut16(out, 0);
   zipPut16(out, 0);
   zipPut16(out, 0x0021);
@@ -1453,14 +1493,36 @@ void handleZip() {
   if (!fs) return sendError(503, "Хранилище недоступно.");
 
   std::vector<ZipEntry> entries;
-  entries.reserve(32);
+  entries.reserve(64);
+
   auto addPath = [&](const String &raw) -> bool {
     const String path = normalizePath(raw);
     if (!path.length() || path == "/") return false;
     return collectZipEntries(fs, path, baseName(path), 0, entries);
   };
 
-  if (server.hasArg("paths")) {
+  if (server.arg("all") == "1") {
+    File root = fs->open("/");
+    if (!root || !root.isDirectory()) {
+      if (root) root.close();
+      return sendError(503, "Не удалось прочитать корень хранилища.");
+    }
+    File child = root.openNextFile();
+    while (child) {
+      const String childName = baseName(String(child.name()));
+      child.close();
+      if (!childName.length() || !addPath("/" + childName)) {
+        root.close();
+        return sendError(entries.size() >= MAX_ZIP_ENTRIES ? 413 : 400,
+                         entries.size() >= MAX_ZIP_ENTRIES
+                           ? "Слишком много элементов для ZIP32. Уменьшите архив."
+                           : "Не удалось прочитать один из элементов хранилища.");
+      }
+      child = root.openNextFile();
+      yield();
+    }
+    root.close();
+  } else if (server.hasArg("paths")) {
     const String paths = server.arg("paths");
     int start = 0;
     uint16_t selected = 0;
@@ -1469,8 +1531,15 @@ void handleZip() {
       if (finish < 0) finish = paths.length();
       const String raw = paths.substring(start, finish);
       if (raw.length()) {
-        if (++selected > MAX_ZIP_SELECTIONS) return sendError(413, "Выберите не более 100 элементов.");
-        if (!addPath(raw)) return sendError(400, "Не удалось прочитать один из выбранных файлов или папок.");
+        if (++selected > MAX_ZIP_SELECTIONS) {
+          return sendError(413, "За один ZIP выберите не более 512 элементов.");
+        }
+        if (!addPath(raw)) {
+          return sendError(entries.size() >= MAX_ZIP_ENTRIES ? 413 : 400,
+                           entries.size() >= MAX_ZIP_ENTRIES
+                             ? "Слишком много элементов для ZIP32. Уменьшите выбор."
+                             : "Не удалось прочитать один из выбранных файлов или папок.");
+        }
       }
       if (finish == paths.length()) break;
       start = finish + 1;
@@ -1479,23 +1548,32 @@ void handleZip() {
     uint16_t selected = 0;
     for (int i = 0; i < server.args(); ++i) {
       if (server.argName(i) == "p") {
-        if (++selected > MAX_ZIP_SELECTIONS) return sendError(413, "Выберите не более 100 элементов.");
-        if (!addPath(server.arg(i))) return sendError(400, "Не удалось прочитать один из выбранных файлов или папок.");
+        if (++selected > MAX_ZIP_SELECTIONS) {
+          return sendError(413, "За один ZIP выберите не более 512 элементов.");
+        }
+        if (!addPath(server.arg(i))) {
+          return sendError(entries.size() >= MAX_ZIP_ENTRIES ? 413 : 400,
+                           entries.size() >= MAX_ZIP_ENTRIES
+                             ? "Слишком много элементов для ZIP32. Уменьшите выбор."
+                             : "Не удалось прочитать один из выбранных файлов или папок.");
+        }
       }
     }
   }
 
-  if (entries.empty()) return sendError(400, "Не выбраны файлы.");
-  if (entries.size() > MAX_ZIP_ENTRIES) return sendError(413, "Слишком много файлов для ZIP.");
+  if (entries.empty()) return sendError(400, "В хранилище нет файлов для архивации.");
 
   uint64_t archiveSize = 22;
   for (const auto &entry : entries) {
     archiveSize += static_cast<uint64_t>(entry.size) + 30ULL + entry.name.length();
+    if (!entry.directory) archiveSize += 16ULL;
     archiveSize += 46ULL + entry.name.length();
-    if (archiveSize > 0xFFFFFFFFULL) return sendError(413, "Архив превышает лимит ZIP32. Уменьшите выбор.");
+    if (archiveSize > 0xFFFFFFFFULL) {
+      return sendError(413, "Архив превышает лимит ZIP32 (4 ГБ). Уменьшите выбор.");
+    }
   }
 
-  // Fixed Content-Length lets the browser detect a truncated archive.
+  // Exact Content-Length lets the browser's native download manager stream directly to storage.
   zipOutputLength = 0;
   zipOutputSent = 0;
   server.setContentLength(static_cast<size_t>(archiveSize));
@@ -1505,7 +1583,7 @@ void handleZip() {
   server.send(200, "application/zip", "");
 
   uint32_t offset = 0;
-  uint8_t buffer[2048];
+  uint8_t buffer[4096];
 
   for (auto &entry : entries) {
     entry.offset = offset;
@@ -1546,10 +1624,17 @@ void handleZip() {
     }
     file.close();
 
-    if (sent != entry.size || (crc ^ 0xFFFFFFFFUL) != entry.crc) {
+    if (sent != entry.size) {
       zipAbortDownload();
       return;
     }
+
+    entry.crc = crc ^ 0xFFFFFFFFUL;
+    if (!zipWriteDataDescriptor(entry.crc, entry.size)) {
+      zipAbortDownload();
+      return;
+    }
+    offset += 16;
   }
 
   const uint32_t centralOffset = offset;
