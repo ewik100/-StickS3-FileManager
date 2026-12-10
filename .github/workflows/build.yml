@@ -40,7 +40,7 @@ jobs:
           for forbidden in ("loadMoreBtn", "Загрузить ещё", "MAX_LIST_ITEMS", "state.hasMore", "pagination", "validateZipBlob", "response.blob()"):
               if forbidden in source:
                   raise SystemExit(f"Obsolete paginated-list code remains: {forbidden}")
-          for required in ('id="selectBtn"', 'id="invertSelectionBtn"', 'id="zipBtn"', 'id="zipAllBtn"', "searchListRecursive", "0x08074B50UL", "zipOutputSent != archiveSize", "zipDownloadFrame"):
+          for required in ('id="selectBtn"', 'id="invertSelectionBtn"', 'id="zipBtn"', 'id="zipAllBtn"', "searchListRecursive", "0x08074B50UL", "zipOutputSent != archiveSize", "zipDownloadFrame", "function showLoading(msg)", "function hideLoading()", "DeviceBusyScope", "volatile bool isDeviceBusy = false;", "std::max"):
               if required not in source:
                   raise SystemExit(f"Required file-manager behavior missing: {required}")
           Path("/tmp/filehub-ui.js").write_text(match.group(1), encoding="utf-8")
@@ -56,9 +56,12 @@ jobs:
           set -euo pipefail
           BIN=".pio/build/sticks3/firmware.bin"
           test -s "$BIN"
-          mkdir -p release
+          mkdir -p release/src release/.github/workflows
           cp "$BIN" release/StickS3-FileHub.bin
           cp README.md docs/HARDWARE.md release/
+          cp src/main.cpp release/src/main.cpp
+          cp platformio.ini release/platformio.ini
+          cp .github/workflows/build.yml release/.github/workflows/build.yml
           printf "Build target: StickS3 / ESP32-S3\n" > release/BUILD-INFO.txt
           printf "Commit: %s\n" "$GITHUB_SHA" >> release/BUILD-INFO.txt
           (cd release && sha256sum StickS3-FileHub.bin > SHA256SUMS.txt)
