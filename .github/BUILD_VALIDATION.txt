@@ -1,0 +1,2 @@
+Temporary validation marker for the StickS3 FileHub firmware workflow.
+This file is intentionally not part of the production main branch.
