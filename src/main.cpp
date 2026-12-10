@@ -10,6 +10,7 @@
 #include <LittleFS.h>
 #include <Preferences.h>
 #include <vector>
+#include <algorithm>
 
 namespace {
 constexpr int SD_SCK = 5;
@@ -31,6 +32,24 @@ Preferences preferences;
 String wifiPassword;
 bool sdMounted = false;
 bool flashMounted = false;
+
+// Busy state shown on the M5StickS3 display during long storage operations.
+volatile bool isDeviceBusy = false;
+void drawDeviceScreen();
+
+class DeviceBusyScope {
+ public:
+  DeviceBusyScope() {
+    isDeviceBusy = true;
+    drawDeviceScreen();
+  }
+  ~DeviceBusyScope() {
+    isDeviceBusy = false;
+    drawDeviceScreen();
+  }
+  DeviceBusyScope(const DeviceBusyScope &) = delete;
+  DeviceBusyScope &operator=(const DeviceBusyScope &) = delete;
+};
 
 File uploadFile;
 FS *uploadFS = nullptr;
@@ -418,8 +437,21 @@ let lastSelectedIndex = -1;
 function notify(message){
   $('toast').textContent = message;
   $('toast').classList.add('show');
+  $('toast').style.pointerEvents = 'none';
   clearTimeout(toastTimer);
   toastTimer = setTimeout(()=>$('toast').classList.remove('show'),2600);
+}
+function showLoading(msg){
+  clearTimeout(toastTimer);
+  $('toast').textContent = msg;
+  $('toast').classList.add('show');
+  $('toast').style.pointerEvents = 'auto';
+  document.body.style.pointerEvents = 'none';
+}
+function hideLoading(){
+  $('toast').classList.remove('show');
+  $('toast').style.pointerEvents = 'none';
+  document.body.style.pointerEvents = '';
 }
 function formatBytes(value){
   let n = Number(value)||0;
@@ -701,6 +733,7 @@ function submitZipDownload(allStorage){
   const original=button.textContent;
   button.disabled=true;button.setAttribute('aria-busy','true');
   button.textContent='Подготовка ZIP…';
+  showLoading('⏳ Создание ZIP... Не закрывайте страницу.');
 
   const form=document.createElement('form');
   form.method='POST';form.action='/api/zip';form.target='zipDownloadFrame';
@@ -714,16 +747,25 @@ function submitZipDownload(allStorage){
   else addField('paths',paths.join('\n'));
 
   document.body.appendChild(form);
-  form.submit();
+  try {
+    form.submit();
+  } catch(error) {
+    form.remove();
+    hideLoading();
+    button.disabled=false;
+    button.removeAttribute('aria-busy');
+    button.textContent=original;
+    notify('Не удалось запустить ZIP: '+error.message);
+    return;
+  }
   form.remove();
 
-  notify(allStorage
-    ?'Подготовка полного архива запущена. Готовый ZIP появится в загрузках браузера.'
-    :'Создание архива запущено. Готовый ZIP появится в загрузках браузера.');
-
   setTimeout(()=>{
-    button.disabled=false;button.removeAttribute('aria-busy');button.textContent=original;
-  },1500);
+    hideLoading();
+    button.disabled=false;
+    button.removeAttribute('aria-busy');
+    button.textContent=original;
+  },5000);
 }
 function downloadZipSelected(){submitZipDownload(false);}
 function downloadZipAll(){submitZipDownload(true);}
@@ -894,7 +936,10 @@ $('zipDownloadFrame').addEventListener('load',()=>{
       ?frame.contentDocument.body.innerText.trim():'';
     if(text.startsWith('{')){
       const data=JSON.parse(text);
-      if(data.error||data.ok===false)notify('ZIP не создан: '+(data.error||'ошибка устройства'));
+      if(data.error||data.ok===false){
+        hideLoading();
+        notify('ZIP не создан: '+(data.error||'ошибка устройства'));
+      }
     }
   }catch(_){}
 });
@@ -1553,6 +1598,7 @@ bool zipWriteCentralHeader(const ZipEntry &entry) {
 }
 
 void handleZip() {
+  DeviceBusyScope busy;
   FS *fs = volumeFS(server.arg("vol"));
   if (!fs) return sendError(503, "Хранилище недоступно.");
 
@@ -1795,6 +1841,7 @@ bool copyRecursive(FS *sourceFS, FS *targetFS, const String &sourcePath,
 }
 
 void handleTransfer() {
+  DeviceBusyScope busy;
   const String sourceVolume = server.arg("fromVol");
   const String targetVolume = server.arg("toVol");
   if (sourceVolume == targetVolume) return sendError(400, "Выберите другое хранилище.");
@@ -1833,6 +1880,8 @@ void handleUploadStream() {
   HTTPUpload &upload = server.upload();
 
   if (upload.status == UPLOAD_FILE_START) {
+    isDeviceBusy = true;
+    drawDeviceScreen();
     if (uploadFile) uploadFile.close();
     uploadFS = nullptr;
     uploadTarget = "";
@@ -1891,11 +1940,15 @@ void handleUploadStream() {
       uploadFile.close();
     }
     if (uploadFailed && uploadCreated && uploadFS && uploadTarget.length()) uploadFS->remove(uploadTarget);
+    isDeviceBusy = false;
+    drawDeviceScreen();
   } else if (upload.status == UPLOAD_FILE_ABORTED) {
     if (uploadFile) uploadFile.close();
     if (uploadCreated && uploadFS && uploadTarget.length()) uploadFS->remove(uploadTarget);
     uploadFailed = true;
     if (!uploadError.length()) uploadError = "Загрузка отменена.";
+    isDeviceBusy = false;
+    drawDeviceScreen();
   }
 }
 
@@ -2005,17 +2058,23 @@ void drawDeviceScreen() {
   M5.Display.fillRoundRect(sdBarX, sdBarY, sdBarW, 4, 2, track);
   M5.Display.fillRoundRect(flashBarX, flashBarY, flashBarW, 4, 2, track);
   if (sdReady && sdPercent > 0) {
-    M5.Display.fillRoundRect(sdBarX, sdBarY, max(1, sdBarW * sdPercent / 100), 4, 2, accent);
+    M5.Display.fillRoundRect(sdBarX, sdBarY, std::max(1, sdBarW * sdPercent / 100), 4, 2, accent);
   }
   if (flashReady && flashPercent > 0) {
-    M5.Display.fillRoundRect(flashBarX, flashBarY, max(1, flashBarW * flashPercent / 100), 4, 2, accent);
+    M5.Display.fillRoundRect(flashBarX, flashBarY, std::max(1, flashBarW * flashPercent / 100), 4, 2, accent);
   }
 
-  M5.Display.setTextColor(muted, panel);
-  M5.Display.setCursor(12, height - 13);
-  M5.Display.print("A: retry SD");
-  M5.Display.setCursor(width - 82, height - 13);
-  M5.Display.print("B: restart");
+  if (isDeviceBusy) {
+    M5.Display.setTextColor(accent, panel);
+    M5.Display.setCursor(width / 2 - 29, height - 13);
+    M5.Display.print("WORKING...");
+  } else {
+    M5.Display.setTextColor(muted, panel);
+    M5.Display.setCursor(12, height - 13);
+    M5.Display.print("A: retry SD");
+    M5.Display.setCursor(width - 82, height - 13);
+    M5.Display.print("B: restart");
+  }
 }
 void redirectToPortal() {
   const String portalUrl = String("http://") + WiFi.softAPIP().toString() + "/";
