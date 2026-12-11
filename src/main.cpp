@@ -25,6 +25,7 @@ constexpr uint8_t MAX_TREE_DEPTH = 24;
 
 const char *const AP_SSID = "StickS3-FileManager";
 WebServer server(80);
+WiFiServer folderServer(8080);  // Read-only WebDAV for native folder transfers.
 DNSServer dnsServer;
 SPIClass sdSPI(FSPI);
 Preferences preferences;
@@ -405,6 +406,7 @@ button,.tab,.storage,.file-row,.crumb{ -webkit-tap-highlight-color:transparent }
   <input id="fileInput" type="file" multiple hidden>
   <div class="drop" id="dropZone">Перетащите файлы сюда или используйте кнопку «Загрузить».<div id="uploadStatus"></div><div class="progress"><span id="progressBar"></span></div></div>
   <p class="note">Передача идёт напрямую по локальной Wi‑Fi сети. Не извлекайте microSD и не выключайте устройство во время записи. При перемещении между хранилищами сначала создаётся копия; исходник удаляется только после успешного копирования.</p>
+  <p class="note">📁 Чтобы скопировать папки на телефон без ZIP, подключите в файловом менеджере телефона WebDAV: <b>http://192.168.4.1:8080/</b>. Это доступ только для чтения; внутри будут папки microSD и «Внутренняя память».</p>
 </main>
 <iframe id="zipDownloadFrame" name="zipDownloadFrame" title="Загрузка ZIP" hidden></iframe>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -1503,32 +1505,50 @@ void zipPut32(uint8_t *&out, uint32_t value) {
 
 uint64_t zipOutputSent = 0;
 
+bool writeClientFully(WiFiClient &client, const uint8_t *data, size_t length,
+                      uint32_t timeoutMs = 20000UL) {
+  size_t position = 0;
+  uint32_t lastProgress = millis();
+  while (position < length) {
+    if (!client.connected()) return false;
+    const size_t written = client.write(data + position, length - position);
+    if (written) {
+      position += written;
+      lastProgress = millis();
+      yield();
+    } else {
+      if (!client.connected() || millis() - lastProgress > timeoutMs) return false;
+      delay(1);
+    }
+  }
+  return true;
+}
+
 void zipAbortDownload() {
   zipOutputLength = 0;
-  server.client().stop();
+  // A failed chunked response must be cut off; a zero chunk would falsely
+  // advertise a complete download whose central directory may be missing.
+  server.stop();
+  server.begin();
 }
 
 bool zipFlush() {
   if (!zipOutputLength) return true;
-  auto client = server.client();  // Core 2.0.17 returns WiFiClient by value.
-  size_t position = 0;
-  uint32_t lastProgress = millis();
-
-  while (position < zipOutputLength) {
-    if (!client.connected()) return false;
-    const size_t written = client.write(zipOutputBuffer + position, zipOutputLength - position);
-    if (written > 0) {
-      position += written;
-      zipOutputSent += written;
-      lastProgress = millis();
-      yield();
-    } else {
-      if (!client.connected() || millis() - lastProgress > 20000UL) return false;
-      delay(1);
-    }
+  WiFiClient client = server.client();  // Core 2.0.17 returns a shared WiFiClient handle by value.
+  char chunkHeader[16];
+  const int headerLength = snprintf(chunkHeader, sizeof(chunkHeader), "%X\\r\\n",
+                                    static_cast<unsigned>(zipOutputLength));
+  static const uint8_t crlf[2] = {'\\r', '\\n'};
+  if (headerLength <= 0 ||
+      !writeClientFully(client, reinterpret_cast<const uint8_t *>(chunkHeader),
+                        static_cast<size_t>(headerLength)) ||
+      !writeClientFully(client, zipOutputBuffer, zipOutputLength) ||
+      !writeClientFully(client, crlf, sizeof(crlf))) {
+    return false;
   }
-
+  zipOutputSent += zipOutputLength;
   zipOutputLength = 0;
+  yield();
   return true;
 }
 
@@ -1683,10 +1703,11 @@ void handleZip() {
     }
   }
 
-  // Exact Content-Length lets the browser's native download manager stream directly to storage.
+  // Chunked HTTP/1.1 keeps the response open while ZIP bytes are generated.
+  // This avoids sending an empty response body followed by raw socket writes.
   zipOutputLength = 0;
   zipOutputSent = 0;
-  server.setContentLength(static_cast<size_t>(archiveSize));
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
   server.sendHeader("Content-Disposition", R"(attachment; filename="StickS3-files.zip")");
   server.sendHeader("Cache-Control", "no-store");
   server.sendHeader("X-Content-Type-Options", "nosniff");
@@ -1777,7 +1798,312 @@ void handleZip() {
     zipAbortDownload();
     return;
   }
+  // Completes the HTTP chunked body only after the whole ZIP32 archive is sent.
+  server.sendContent("");
 }
+
+// --- Read-only WebDAV: exposes /sd/ and /flash/ as actual folders. ---
+struct DavTarget {
+  String volume;
+  String path;
+  bool virtualRoot = false;
+};
+
+String davUrlDecode(const String &raw) {
+  String out;
+  out.reserve(raw.length());
+  for (size_t i = 0; i < raw.length(); ++i) {
+    if (raw[i] == '%' && i + 2 < raw.length()) {
+      auto hexValue = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+      };
+      const int hi = hexValue(raw[i + 1]);
+      const int lo = hexValue(raw[i + 2]);
+      if (hi >= 0 && lo >= 0) {
+        out += static_cast<char>((hi << 4) | lo);
+        i += 2;
+        continue;
+      }
+    }
+    out += raw[i];
+  }
+  return out;
+}
+
+String davUrlEncode(const String &raw) {
+  static const char hex[] = "0123456789ABCDEF";
+  String out;
+  out.reserve(raw.length() * 3);
+  for (size_t i = 0; i < raw.length(); ++i) {
+    const uint8_t c = static_cast<uint8_t>(raw[i]);
+    const bool safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                      (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+                      c == '.' || c == '~' || c == '/';
+    if (safe) out += static_cast<char>(c);
+    else {
+      out += '%';
+      out += hex[c >> 4];
+      out += hex[c & 0x0F];
+    }
+  }
+  return out;
+}
+
+String davXmlEscape(const String &raw) {
+  String out;
+  out.reserve(raw.length() + 16);
+  for (size_t i = 0; i < raw.length(); ++i) {
+    switch (raw[i]) {
+      case '&': out += "&amp;"; break;
+      case '<': out += "&lt;"; break;
+      case '>': out += "&gt;"; break;
+      case '"': out += "&quot;"; break;
+      case '\\'': out += "&apos;"; break;
+      default: out += raw[i]; break;
+    }
+  }
+  return out;
+}
+
+bool resolveDavTarget(String requestPath, DavTarget &target) {
+  const int query = requestPath.indexOf('?');
+  if (query >= 0) requestPath = requestPath.substring(0, query);
+  requestPath = davUrlDecode(requestPath);
+  requestPath.replace('\\\\', '/');
+  if (!requestPath.length() || requestPath == "/") {
+    target.virtualRoot = true;
+    target.path = "/";
+    return true;
+  }
+  if (requestPath == "/sd" || requestPath.startsWith("/sd/")) {
+    target.volume = "sd";
+    String inner = requestPath.substring(3);
+    if (!inner.length()) inner = "/";
+    target.path = normalizePath(inner);
+    return target.path.length() > 0;
+  }
+  if (requestPath == "/flash" || requestPath.startsWith("/flash/")) {
+    target.volume = "flash";
+    String inner = requestPath.substring(6);
+    if (!inner.length()) inner = "/";
+    target.path = normalizePath(inner);
+    return target.path.length() > 0;
+  }
+  return false;
+}
+
+String davHref(const String &volume, const String &path, bool directory) {
+  String href = "/" + volume;
+  if (path == "/") href += "/";
+  else href += davUrlEncode(path);
+  if (directory && !href.endsWith("/")) href += "/";
+  return href;
+}
+
+String davPropResponse(const String &href, const String &displayName,
+                       bool directory, uint64_t size) {
+  String xml;
+  xml.reserve(href.length() + displayName.length() + 280);
+  xml += "<D:response><D:href>";
+  xml += davXmlEscape(href);
+  xml += "</D:href><D:propstat><D:prop><D:displayname>";
+  xml += davXmlEscape(displayName);
+  xml += "</D:displayname><D:resourcetype>";
+  if (directory) xml += "<D:collection/>";
+  xml += "</D:resourcetype><D:getcontentlength>";
+  xml += number64(size);
+  xml += "</D:getcontentlength><D:getcontenttype>application/octet-stream</D:getcontenttype>";
+  xml += "</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>";
+  return xml;
+}
+
+bool davSendChunk(WiFiClient &client, const String &payload) {
+  if (!payload.length()) return true;
+  char header[16];
+  const int headerLength = snprintf(header, sizeof(header), "%X\\r\\n",
+                                    static_cast<unsigned>(payload.length()));
+  static const uint8_t crlf[2] = {'\\r', '\\n'};
+  return headerLength > 0 &&
+         writeClientFully(client, reinterpret_cast<const uint8_t *>(header),
+                          static_cast<size_t>(headerLength)) &&
+         writeClientFully(client, reinterpret_cast<const uint8_t *>(payload.c_str()),
+                          payload.length()) &&
+         writeClientFully(client, crlf, sizeof(crlf));
+}
+
+bool davSendTextResponse(WiFiClient &client, int status, const char *reason,
+                         const String &message) {
+  const String header = String("HTTP/1.1 ") + status + " " + reason +
+      "\\r\\nContent-Type: text/plain; charset=utf-8\\r\\nContent-Length: " +
+      number64(message.length()) + "\\r\\nConnection: close\\r\\n\\r\\n";
+  return writeClientFully(client, reinterpret_cast<const uint8_t *>(header.c_str()), header.length()) &&
+         writeClientFully(client, reinterpret_cast<const uint8_t *>(message.c_str()), message.length());
+}
+
+bool davSendPropfind(WiFiClient &client, const DavTarget &target, const String &depth) {
+  FS *fs = target.virtualRoot ? nullptr : volumeFS(target.volume);
+  File current;
+  bool currentDirectory = true;
+  uint64_t currentSize = 0;
+  if (!target.virtualRoot) {
+    if (!fs) return davSendTextResponse(client, 503, "Service Unavailable", "Хранилище недоступно.");
+    current = fs->open(target.path, FILE_READ);
+    if (!current) return davSendTextResponse(client, 404, "Not Found", "Путь не найден.");
+    currentDirectory = current.isDirectory();
+    currentSize = currentDirectory ? 0 : current.size();
+  }
+
+  const char header[] =
+      "HTTP/1.1 207 Multi-Status\\r\\n"
+      "Content-Type: application/xml; charset=utf-8\\r\\n"
+      "Transfer-Encoding: chunked\\r\\n"
+      "DAV: 1\\r\\n"
+      "MS-Author-Via: DAV\\r\\n"
+      "Connection: close\\r\\n\\r\\n";
+  if (!writeClientFully(client, reinterpret_cast<const uint8_t *>(header), sizeof(header) - 1)) {
+    if (current) current.close();
+    return false;
+  }
+
+  bool ok = davSendChunk(client, "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:multistatus xmlns:D=\"DAV:\">");
+  if (ok) {
+    if (target.virtualRoot) {
+      ok = davSendChunk(client, davPropResponse("/", "StickS3", true, 0));
+      if (ok && volumeFS("sd")) ok = davSendChunk(client, davPropResponse("/sd/", "microSD", true, 0));
+      if (ok && volumeFS("flash")) ok = davSendChunk(client, davPropResponse("/flash/", "Внутренняя память", true, 0));
+    } else {
+      const String name = target.path == "/" ? (target.volume == "sd" ? "microSD" : "Внутренняя память")
+                                               : baseName(target.path);
+      ok = davSendChunk(client, davPropResponse(davHref(target.volume, target.path, currentDirectory),
+                                                name, currentDirectory, currentSize));
+      if (ok && currentDirectory && depth != "0") {
+        current.close();
+        File folder = fs->open(target.path);
+        if (!folder || !folder.isDirectory()) {
+          if (folder) folder.close();
+          return false;
+        }
+        File child = folder.openNextFile();
+        while (child && ok) {
+          const String childName = baseName(String(child.name()));
+          const bool childDirectory = child.isDirectory();
+          const uint64_t childSize = childDirectory ? 0 : child.size();
+          child.close();
+          if (!childName.length()) {
+            ok = false;
+            break;
+          }
+          const String childPath = target.path == "/" ? "/" + childName : target.path + "/" + childName;
+          ok = davSendChunk(client, davPropResponse(davHref(target.volume, childPath, childDirectory),
+                                                     childName, childDirectory, childSize));
+          child = folder.openNextFile();
+          yield();
+        }
+        folder.close();
+      }
+    }
+  }
+  if (current) current.close();
+  if (!ok) return false;
+  if (!davSendChunk(client, "</D:multistatus>")) return false;
+  static const char endChunk[] = "0\\r\\n\\r\\n";
+  return writeClientFully(client, reinterpret_cast<const uint8_t *>(endChunk), sizeof(endChunk) - 1);
+}
+
+void handleFolderWebDav() {
+  WiFiClient client = folderServer.available();
+  if (!client) return;
+  client.setTimeout(1500);
+
+  String requestLine = client.readStringUntil('\\n');
+  requestLine.trim();
+  if (!requestLine.length()) {
+    client.stop();
+    return;
+  }
+  const int firstSpace = requestLine.indexOf(' ');
+  const int secondSpace = firstSpace < 0 ? -1 : requestLine.indexOf(' ', firstSpace + 1);
+  if (firstSpace < 0 || secondSpace < 0) {
+    davSendTextResponse(client, 400, "Bad Request", "Некорректный HTTP-запрос.");
+    client.stop();
+    return;
+  }
+  const String method = requestLine.substring(0, firstSpace);
+  const String requestPath = requestLine.substring(firstSpace + 1, secondSpace);
+
+  String depth = "1";
+  while (client.connected()) {
+    String line = client.readStringUntil('\\n');
+    line.trim();
+    if (!line.length()) break;
+    const int colon = line.indexOf(':');
+    if (colon <= 0) continue;
+    String key = line.substring(0, colon);
+    key.toLowerCase();
+    if (key == "depth") depth = line.substring(colon + 1);
+    depth.trim();
+  }
+
+  if (method == "OPTIONS") {
+    static const char response[] =
+        "HTTP/1.1 200 OK\\r\\nDAV: 1\\r\\n"
+        "Allow: OPTIONS, PROPFIND, GET, HEAD\\r\\n"
+        "MS-Author-Via: DAV\\r\\nContent-Length: 0\\r\\n"
+        "Connection: close\\r\\n\\r\\n";
+    writeClientFully(client, reinterpret_cast<const uint8_t *>(response), sizeof(response) - 1);
+  } else {
+    DavTarget target;
+    if (!resolveDavTarget(requestPath, target)) {
+      davSendTextResponse(client, 404, "Not Found", "Хранилище или путь не найден.");
+    } else if (method == "PROPFIND") {
+      davSendPropfind(client, target, depth);
+    } else if (method == "GET" || method == "HEAD") {
+      if (target.virtualRoot) {
+        davSendTextResponse(client, 400, "Bad Request", "Выберите /sd/ или /flash/.");
+      } else {
+        FS *fs = volumeFS(target.volume);
+        File file = fs ? fs->open(target.path, FILE_READ) : File();
+        if (!file || file.isDirectory()) {
+          if (file) file.close();
+          davSendTextResponse(client, fs ? 404 : 503,
+                              fs ? "Not Found" : "Service Unavailable",
+                              fs ? "Файл не найден." : "Хранилище недоступно.");
+        } else {
+          const uint64_t fileSize = file.size();
+          const String responseHeader = String("HTTP/1.1 200 OK\\r\\nContent-Type: ") +
+              contentTypeForPath(target.path) + "\\r\\nContent-Length: " +
+              number64(fileSize) + "\\r\\nConnection: close\\r\\n\\r\\n";
+          bool sent = writeClientFully(client, reinterpret_cast<const uint8_t *>(responseHeader.c_str()),
+                                       responseHeader.length());
+          if (sent && method == "GET") {
+            uint8_t buffer[4096];
+            uint64_t remaining = fileSize;
+            while (remaining && sent) {
+              const size_t wanted = remaining > sizeof(buffer) ? sizeof(buffer) : static_cast<size_t>(remaining);
+              const size_t readBytes = file.read(buffer, wanted);
+              if (!readBytes) {
+                sent = false;
+                break;
+              }
+              sent = writeClientFully(client, buffer, readBytes);
+              remaining -= readBytes;
+              yield();
+            }
+          }
+          file.close();
+        }
+      }
+    } else {
+      davSendTextResponse(client, 405, "Method Not Allowed", "WebDAV доступен только для чтения.");
+    }
+  }
+  client.flush();
+  client.stop();
+}
+
 bool copyRecursive(FS *sourceFS, FS *targetFS, const String &sourcePath,
                    const String &targetPath, uint8_t depth, uint16_t &itemsCopied) {
   if (!sourceFS || !targetFS || depth > MAX_TREE_DEPTH ||
@@ -2134,6 +2460,7 @@ void setup() {
   dnsServer.start(53, "*", WiFi.softAPIP());
 
   setupServer();
+  folderServer.begin();
   drawDeviceScreen();
 }
 
@@ -2150,5 +2477,6 @@ void loop() {
 
   dnsServer.processNextRequest();
   server.handleClient();
+  handleFolderWebDav();
   delay(2);
 }
