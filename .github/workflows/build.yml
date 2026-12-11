@@ -40,7 +40,7 @@ jobs:
           for forbidden in ("loadMoreBtn", "Загрузить ещё", "MAX_LIST_ITEMS", "state.hasMore", "pagination", "validateZipBlob", "response.blob()"):
               if forbidden in source:
                   raise SystemExit(f"Obsolete paginated-list code remains: {forbidden}")
-          for required in ('id="selectBtn"', 'id="invertSelectionBtn"', 'id="zipBtn"', 'id="zipAllBtn"', "searchListRecursive", "0x08074B50UL", "CONTENT_LENGTH_UNKNOWN", "zipOutputSent != archiveSize", "server.sendContent(\\"\\")", "zipDownloadFrame", "function showLoading(msg)", "function hideLoading()", "DeviceBusyScope", "volatile bool isDeviceBusy = false;", "std::max", "WiFiServer folderServer(8080)", "void handleFolderWebDav()", 'method == "PROPFIND"', '"DAV: 1"'):
+          for required in ('id="selectBtn"', 'id="invertSelectionBtn"', 'id="zipBtn"', 'id="zipAllBtn"', "searchListRecursive", "0x08074B50UL", "CONTENT_LENGTH_UNKNOWN", "zipOutputSent != archiveSize", 'server.sendContent("")', "zipDownloadFrame", "function showLoading(msg)", "function hideLoading()", "DeviceBusyScope", "volatile bool isDeviceBusy = false;", "std::max", "WiFiServer folderServer(8080)", "void handleFolderWebDav()", 'method == "PROPFIND"', '"DAV: 1"'):
               if required not in source:
                   raise SystemExit(f"Required file-manager behavior missing: {required}")
           Path("/tmp/filehub-ui.js").write_text(match.group(1), encoding="utf-8")
