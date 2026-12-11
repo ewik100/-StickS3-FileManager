@@ -1536,9 +1536,9 @@ bool zipFlush() {
   if (!zipOutputLength) return true;
   WiFiClient client = server.client();  // Core 2.0.17 returns a shared WiFiClient handle by value.
   char chunkHeader[16];
-  const int headerLength = snprintf(chunkHeader, sizeof(chunkHeader), "%X\\r\\n",
+  const int headerLength = snprintf(chunkHeader, sizeof(chunkHeader), "%X\r\n",
                                     static_cast<unsigned>(zipOutputLength));
-  static const uint8_t crlf[2] = {'\\r', '\\n'};
+  static const uint8_t crlf[2] = {'\r', '\n'};
   if (headerLength <= 0 ||
       !writeClientFully(client, reinterpret_cast<const uint8_t *>(chunkHeader),
                         static_cast<size_t>(headerLength)) ||
@@ -1861,7 +1861,7 @@ String davXmlEscape(const String &raw) {
       case '<': out += "&lt;"; break;
       case '>': out += "&gt;"; break;
       case '"': out += "&quot;"; break;
-      case '\\'': out += "&apos;"; break;
+      case '\'': out += "&apos;"; break;
       default: out += raw[i]; break;
     }
   }
@@ -1872,7 +1872,7 @@ bool resolveDavTarget(String requestPath, DavTarget &target) {
   const int query = requestPath.indexOf('?');
   if (query >= 0) requestPath = requestPath.substring(0, query);
   requestPath = davUrlDecode(requestPath);
-  requestPath.replace('\\\\', '/');
+  requestPath.replace('\\', '/');
   if (!requestPath.length() || requestPath == "/") {
     target.virtualRoot = true;
     target.path = "/";
@@ -1923,9 +1923,9 @@ String davPropResponse(const String &href, const String &displayName,
 bool davSendChunk(WiFiClient &client, const String &payload) {
   if (!payload.length()) return true;
   char header[16];
-  const int headerLength = snprintf(header, sizeof(header), "%X\\r\\n",
+  const int headerLength = snprintf(header, sizeof(header), "%X\r\n",
                                     static_cast<unsigned>(payload.length()));
-  static const uint8_t crlf[2] = {'\\r', '\\n'};
+  static const uint8_t crlf[2] = {'\r', '\n'};
   return headerLength > 0 &&
          writeClientFully(client, reinterpret_cast<const uint8_t *>(header),
                           static_cast<size_t>(headerLength)) &&
@@ -1937,8 +1937,8 @@ bool davSendChunk(WiFiClient &client, const String &payload) {
 bool davSendTextResponse(WiFiClient &client, int status, const char *reason,
                          const String &message) {
   const String header = String("HTTP/1.1 ") + status + " " + reason +
-      "\\r\\nContent-Type: text/plain; charset=utf-8\\r\\nContent-Length: " +
-      number64(message.length()) + "\\r\\nConnection: close\\r\\n\\r\\n";
+      "\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: " +
+      number64(message.length()) + "\r\nConnection: close\r\n\r\n";
   return writeClientFully(client, reinterpret_cast<const uint8_t *>(header.c_str()), header.length()) &&
          writeClientFully(client, reinterpret_cast<const uint8_t *>(message.c_str()), message.length());
 }
@@ -1957,12 +1957,12 @@ bool davSendPropfind(WiFiClient &client, const DavTarget &target, const String &
   }
 
   const char header[] =
-      "HTTP/1.1 207 Multi-Status\\r\\n"
-      "Content-Type: application/xml; charset=utf-8\\r\\n"
-      "Transfer-Encoding: chunked\\r\\n"
-      "DAV: 1\\r\\n"
-      "MS-Author-Via: DAV\\r\\n"
-      "Connection: close\\r\\n\\r\\n";
+      "HTTP/1.1 207 Multi-Status\r\n"
+      "Content-Type: application/xml; charset=utf-8\r\n"
+      "Transfer-Encoding: chunked\r\n"
+      "DAV: 1\r\n"
+      "MS-Author-Via: DAV\r\n"
+      "Connection: close\r\n\r\n";
   if (!writeClientFully(client, reinterpret_cast<const uint8_t *>(header), sizeof(header) - 1)) {
     if (current) current.close();
     return false;
@@ -2009,7 +2009,7 @@ bool davSendPropfind(WiFiClient &client, const DavTarget &target, const String &
   if (current) current.close();
   if (!ok) return false;
   if (!davSendChunk(client, "</D:multistatus>")) return false;
-  static const char endChunk[] = "0\\r\\n\\r\\n";
+  static const char endChunk[] = "0\r\n\r\n";
   return writeClientFully(client, reinterpret_cast<const uint8_t *>(endChunk), sizeof(endChunk) - 1);
 }
 
@@ -2018,7 +2018,7 @@ void handleFolderWebDav() {
   if (!client) return;
   client.setTimeout(1500);
 
-  String requestLine = client.readStringUntil('\\n');
+  String requestLine = client.readStringUntil('\n');
   requestLine.trim();
   if (!requestLine.length()) {
     client.stop();
@@ -2036,7 +2036,7 @@ void handleFolderWebDav() {
 
   String depth = "1";
   while (client.connected()) {
-    String line = client.readStringUntil('\\n');
+    String line = client.readStringUntil('\n');
     line.trim();
     if (!line.length()) break;
     const int colon = line.indexOf(':');
@@ -2049,10 +2049,10 @@ void handleFolderWebDav() {
 
   if (method == "OPTIONS") {
     static const char response[] =
-        "HTTP/1.1 200 OK\\r\\nDAV: 1\\r\\n"
-        "Allow: OPTIONS, PROPFIND, GET, HEAD\\r\\n"
-        "MS-Author-Via: DAV\\r\\nContent-Length: 0\\r\\n"
-        "Connection: close\\r\\n\\r\\n";
+        "HTTP/1.1 200 OK\r\nDAV: 1\r\n"
+        "Allow: OPTIONS, PROPFIND, GET, HEAD\r\n"
+        "MS-Author-Via: DAV\r\nContent-Length: 0\r\n"
+        "Connection: close\r\n\r\n";
     writeClientFully(client, reinterpret_cast<const uint8_t *>(response), sizeof(response) - 1);
   } else {
     DavTarget target;
@@ -2073,9 +2073,9 @@ void handleFolderWebDav() {
                               fs ? "Файл не найден." : "Хранилище недоступно.");
         } else {
           const uint64_t fileSize = file.size();
-          const String responseHeader = String("HTTP/1.1 200 OK\\r\\nContent-Type: ") +
-              contentTypeForPath(target.path) + "\\r\\nContent-Length: " +
-              number64(fileSize) + "\\r\\nConnection: close\\r\\n\\r\\n";
+          const String responseHeader = String("HTTP/1.1 200 OK\r\nContent-Type: ") +
+              contentTypeForPath(target.path) + "\r\nContent-Length: " +
+              number64(fileSize) + "\r\nConnection: close\r\n\r\n";
           bool sent = writeClientFully(client, reinterpret_cast<const uint8_t *>(responseHeader.c_str()),
                                        responseHeader.length());
           if (sent && method == "GET") {
