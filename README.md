@@ -17,6 +17,10 @@ Wi-Fi file manager for **M5Stack StickS3**. The device starts a password-protect
 - Wi-Fi password saved in NVS and preserved across application restarts.
 - No automatic LittleFS formatting on mount failure.
 
+## M5Launcher backup files
+
+Files ending in `.bak` are not created by this File Hub firmware. The M5Launcher changelog says that M5Launcher stopped creating these backups starting in version 1.2.0. Update M5Launcher itself to version 1.2.0 or later to prevent new launcher-created `.bak` files. Existing backup files are left untouched by File Hub; inspect them before deleting. If the extension is actually `.bmk` rather than `.bak`, this note may not apply.
+
 ## Hardware
 
 StickS3 does **not** have a built-in microSD slot. microSD support requires an external SPI reader connected through the expansion bus. Default GPIO mapping and electrical notes are in [docs/HARDWARE.md](docs/HARDWARE.md). Use 3.3V-compatible SPI logic and verify the exact reader's wiring and power requirements before connecting it.
@@ -49,6 +53,14 @@ If the internal-memory card reports that its filesystem is not ready, tap the ca
 ## Android captive-portal behavior
 
 The access point provides a wildcard DNS response to `192.168.4.1` and redirects unknown HTTP requests to the file manager. This is a best-effort implementation of the legacy captive-portal detection flow. Android decides independently whether to display **Войти в сеть**; the notification is not guaranteed on every Android version or device. The newer Captive Portal API uses DHCP option 114 and a valid HTTPS API endpoint; the ESP32 Arduino SoftAP configuration used here does not advertise that option. Manual access through `http://192.168.4.1` always remains available while connected to the device Wi-Fi.
+
+## Copy complete folders to a phone (without ZIP)
+
+The app exposes a **read-only WebDAV** network folder on port **8080**:
+
+`http://192.168.4.1:8080/`
+
+Connect to the StickS3 Wi-Fi, then add this address in a phone file manager that supports WebDAV. The server exposes the mounted storage roots as `microSD` and `Внутренняя память`. Open the required folder and copy it to the phone's local storage. Nested folders and real filenames are served directly; no ZIP archive is created. WebDAV is read-only, so the phone cannot change or delete files on the StickS3 through this connection. The standard browser is not a WebDAV file manager; use a compatible file manager app. If the device does not have an external microSD module mounted, only internal memory will appear.
 
 ## ZIP export
 
